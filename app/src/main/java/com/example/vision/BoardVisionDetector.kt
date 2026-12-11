@@ -9,7 +9,11 @@ import com.example.data.CalibrationProfile
 class BoardVisionDetector(
     private val analyzer: PixelBufferAnalyzer = PixelBufferAnalyzer()
 ) {
-    fun detect(bitmap: Bitmap, calibration: CalibrationProfile?): DetectionOutcome {
+    fun detect(
+        bitmap: Bitmap,
+        calibration: CalibrationProfile?,
+        excludeRectBitmap: Rect2D? = null
+    ): DetectionOutcome {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 100 || h < 100) {
@@ -21,7 +25,8 @@ class BoardVisionDetector(
             fullPixels = pixels,
             bmpW = w,
             bmpH = h,
-            calibration = calibration
+            calibration = calibration,
+            excludeRectBitmap = excludeRectBitmap
         )
     }
 }

@@ -67,7 +67,8 @@ class PixelBufferAnalyzer {
         fullPixels: IntArray,
         bmpW: Int,
         bmpH: Int,
-        calibration: CalibrationProfile?
+        calibration: CalibrationProfile?,
+        excludeRectBitmap: Rect2D? = null
     ): DetectionOutcome {
         if (bmpW < 100 || bmpH < 100 || fullPixels.size < bmpW * bmpH) {
             return DetectionOutcome.BoardNotFound("Frame too small.")
@@ -123,9 +124,31 @@ class PixelBufferAnalyzer {
         val bgLuma = (299 * bgR + 587 * bgG + 114 * bgB) / 1000
         val isLightCanvas = bgLuma >= 175
 
+        // Convert optional floating-bubble exclusion rect into work-buffer coordinates with padding.
+        val exMinX = if (excludeRectBitmap != null) {
+            ((excludeRectBitmap.left - cropLeft) * scale).toInt() - 10
+        } else Int.MAX_VALUE
+        val exMaxX = if (excludeRectBitmap != null) {
+            ((excludeRectBitmap.right - cropLeft) * scale).toInt() + 10
+        } else Int.MIN_VALUE
+        val exMinY = if (excludeRectBitmap != null) {
+            ((excludeRectBitmap.top - cropTop) * scale).toInt() - 10
+        } else Int.MAX_VALUE
+        val exMaxY = if (excludeRectBitmap != null) {
+            ((excludeRectBitmap.bottom - cropTop) * scale).toInt() + 10
+        } else Int.MIN_VALUE
+
         val fgMask = BooleanArray(totalPixels)
         var fgCount = 0
         for (i in 0 until totalPixels) {
+            if (excludeRectBitmap != null) {
+                val wx = i % workW
+                val wy = i / workW
+                if (wx in exMinX..exMaxX && wy in exMinY..exMaxY) {
+                    continue
+                }
+            }
+
             val c = workPixels[i]
             val r = (c shr 16) and 0xFF
             val g = (c shr 8) and 0xFF
@@ -175,16 +198,47 @@ class PixelBufferAnalyzer {
         }
 
         val sampleDists = ArrayList<Int>(validComponents.size)
-        for (comp in validComponents) {
+        val meanDistByComp = IntArray(validComponents.size)
+        val maxDistByComp = IntArray(validComponents.size)
+        for ((idx, comp) in validComponents.withIndex()) {
             var sum = 0L
-            for (p in comp.pixels) sum += distMap[p]
-            sampleDists.add((sum / comp.pixels.size.coerceAtLeast(1)).toInt())
+            var maxD = 0
+            for (p in comp.pixels) {
+                val d = distMap[p]
+                sum += d
+                if (d > maxD) maxD = d
+            }
+            val meanD = (sum / comp.pixels.size.coerceAtLeast(1)).toInt()
+            meanDistByComp[idx] = meanD
+            maxDistByComp[idx] = maxD
+            sampleDists.add(meanD)
         }
         sampleDists.sort()
         val medianMeanDistScaled = sampleDists[sampleDists.size / 2].coerceAtLeast(3)
         val estimatedStrokeWidth = ((medianMeanDistScaled / 3f) * 2.5f).coerceIn(3f, 26f)
 
-        val sortedComponents = validComponents.sortedWith(
+        // Reject solid non-arrow UI blobs (such as floating overlay bubbles, circular icons, or menu boxes).
+        // Real puzzle arrows are thin 1D strokes, whereas solid buttons/bubbles have huge chamfer thickness!
+        val arrowOnlyComponents = ArrayList<RawComponent>(validComponents.size)
+        for ((idx, comp) in validComponents.withIndex()) {
+            val meanD = meanDistByComp[idx]
+            val maxD = maxDistByComp[idx]
+            val boxArea = (comp.width.toLong() * comp.height.toLong()).coerceAtLeast(1L)
+            val fillRatio = comp.pixels.size.toFloat() / boxArea.toFloat()
+
+            val isSolidUiBlob =
+                (meanD > medianMeanDistScaled * 2.4f && comp.pixels.size > 1200) ||
+                    (maxD > (estimatedStrokeWidth * 3f * 2.8f).toInt() && fillRatio > 0.35f)
+            if (!isSolidUiBlob) {
+                arrowOnlyComponents.add(comp)
+            }
+        }
+
+        if (arrowOnlyComponents.size < 2) {
+            return DetectionOutcome.BoardNotFound("Too few arrows after UI filter (${arrowOnlyComponents.size}).")
+        }
+
+        val sortedComponents = arrowOnlyComponents.sortedWith(
             compareBy<RawComponent> { it.minY / max(1, (estimatedStrokeWidth * 3f).toInt()) }
                 .thenBy { it.minX }
         )
@@ -305,7 +359,7 @@ class PixelBufferAnalyzer {
         }
 
         val blockersById = LinkedHashMap<Int, Set<Int>>(finalComponents.size * 2)
-        val rayHalfBand = max(1, (estimatedStrokeWidth * 0.35f).roundToInt()).coerceAtMost(3)
+        val rayHalfBand = max(2, (estimatedStrokeWidth * 0.45f).roundToInt()).coerceAtMost(4)
 
         for (comp in finalComponents) {
             val info = headAnalyses[comp.id] ?: continue

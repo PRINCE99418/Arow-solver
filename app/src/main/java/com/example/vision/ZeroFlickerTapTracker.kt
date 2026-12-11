@@ -117,22 +117,39 @@ class ZeroFlickerTapTracker(
                     continue
                 }
 
-                val px = frame.getPixel(bx, by)
                 validChecks++
 
-                val distToGone = manhattanRgb(px, expectedGone)
-                val distToPresent = manhattanRgb(px, expectedPresent)
+                // Sample a 5x5 neighborhood around (bx, by) and pick the pixel MOST similar to
+                // the arrow-present color. This makes thin 4px arrows immune to 1-2px sub-pixel
+                // or overlay alignment drift so still-present arrows are NEVER falsely dropped!
+                var bestPresentDist = Int.MAX_VALUE
+                var correspondingGoneDist = Int.MAX_VALUE
+                val minNx = (bx - 2).coerceAtLeast(0)
+                val maxNx = (bx + 2).coerceAtMost(bmpW - 1)
+                val minNy = (by - 2).coerceAtLeast(0)
+                val maxNy = (by + 2).coerceAtMost(bmpH - 1)
 
-                // A pixel votes "arrow gone" when it sits noticeably closer to empty background-under-overlay
-                // than to the arrow-present-under-overlay color.
-                if (distToGone < distToPresent * 0.88f && distToGone < 145) {
+                for (ny in minNy..maxNy) {
+                    for (nx in minNx..maxNx) {
+                        val px = frame.getPixel(nx, ny)
+                        val dp = manhattanRgb(px, expectedPresent)
+                        if (dp < bestPresentDist) {
+                            bestPresentDist = dp
+                            correspondingGoneDist = manhattanRgb(px, expectedGone)
+                        }
+                    }
+                }
+
+                // A sample votes "arrow gone" ONLY if even the most arrow-like pixel in the 5x5
+                // window is unmistakably background-under-overlay rather than arrow-present.
+                if (correspondingGoneDist < bestPresentDist * 0.80f && correspondingGoneDist < 120) {
                     goneVotes++
                 }
             }
 
             if (validChecks < 3) continue
             val goneRatio = goneVotes.toFloat() / validChecks.toFloat()
-            val arrowDisappeared = goneRatio >= 0.52f
+            val arrowDisappeared = goneRatio >= 0.78f
 
             if (isFree) {
                 if (arrowDisappeared) {

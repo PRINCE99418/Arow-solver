@@ -16,18 +16,12 @@ import com.example.vision.DetectedBoard
 /**
  * Safely manages the two WindowManager overlays:
  * 1. Full-screen touch-passthrough [HighlightOverlayView] (FLAG_NOT_TOUCHABLE)
- * 2. Draggable [FloatingBubbleView] with quick controls & Pause/Hide toggle
+ * 2. Draggable [FloatingBubbleView] with 4 clean ON/OFF controls
  */
 class OverlayController(
     private val context: Context,
     private val onScanClick: () -> Unit,
-    private val onTogglePauseOverlayClick: () -> Unit,
-    private val onShowSafeClick: () -> Unit,
-    private val onNextMoveClick: () -> Unit,
-    private val onBestUnblockerClick: () -> Unit,
-    private val onChainPreviewClick: () -> Unit,
-    private val onFullSolutionClick: () -> Unit,
-    private val onToggleExitPathsClick: () -> Unit,
+    private val onToggleOverlayClick: () -> Unit,
     private val onToggleAutoScanClick: () -> Unit,
     private val onToggleAutoTapClick: () -> Unit,
     private val onQuickColorClick: () -> Unit,
@@ -107,13 +101,7 @@ class OverlayController(
                     runCatching { windowManager.updateViewLayout(bubbleView, p) }
                 },
                 onScanClick = onScanClick,
-                onTogglePauseOverlayClick = onTogglePauseOverlayClick,
-                onShowSafeClick = onShowSafeClick,
-                onNextMoveClick = onNextMoveClick,
-                onBestUnblockerClick = onBestUnblockerClick,
-                onChainPreviewClick = onChainPreviewClick,
-                onFullSolutionClick = onFullSolutionClick,
-                onToggleExitPathsClick = onToggleExitPathsClick,
+                onToggleOverlayClick = onToggleOverlayClick,
                 onToggleAutoScanClick = onToggleAutoScanClick,
                 onToggleAutoTapClick = onToggleAutoTapClick,
                 onQuickColorClick = onQuickColorClick,
@@ -151,6 +139,8 @@ class OverlayController(
         highlightView?.visibility = if (paused) View.GONE else View.VISIBLE
     }
 
+    fun isMenuExpanded(): Boolean = bubbleView?.isPanelExpanded() == true
+
     fun collapseMenu() {
         bubbleView?.collapsePanel()
     }
@@ -159,8 +149,8 @@ class OverlayController(
     fun getHighlightedSecondaryIds(): Set<Int> = highlightView?.getHighlightedSecondaryIds().orEmpty()
 
     /**
-     * Returns the current screen bounds of the floating bubble / expanded menu so the zero-flicker
-     * tap tracker skips pixels underneath the menu.
+     * Returns the current screen bounds of the floating bubble / expanded menu so BOTH
+     * PixelBufferAnalyzer (clean scan) and ZeroFlickerTapTracker skip pixels underneath the HUD!
      */
     fun getBubbleScreenRect(): Rect? {
         val view = bubbleView ?: return null
@@ -204,7 +194,6 @@ class OverlayController(
         val remainingCount = detectedBoard?.board?.arrows?.size ?: 0
 
         bubbleView?.updateState(
-            mode = mode,
             isAutoScan = isAutoScan,
             isAutoTap = isAutoTap,
             isPaused = isOverlayPaused,

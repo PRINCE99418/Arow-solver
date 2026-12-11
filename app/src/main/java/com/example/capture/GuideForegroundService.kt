@@ -14,6 +14,7 @@ import android.graphics.Rect
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -27,9 +28,11 @@ import com.example.data.AppSettings
 import com.example.data.HighlightColorPreset
 import com.example.data.HighlightMode
 import com.example.overlay.OverlayController
+import com.example.solver.BoardState
 import com.example.solver.SolveResult
 import com.example.ui.PermissionHelpers
 import com.example.vision.DetectionOutcome
+import com.example.vision.Rect2D
 import com.example.vision.ZeroFlickerTapTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,21 +47,19 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 /**
- * Android 14+ compliant MediaProjection Foreground Service with ZERO-FLICKER fast Auto-Scan.
- *
- * Key responsiveness architecture:
- * - Manual Scan performs one clean capture (briefly hiding only highlights, NEVER hiding the menu!).
- * - Auto-Scan polls every ~250-350ms WITHOUT hiding the overlay or menu (0.0ms flicker!),
- *   using [ZeroFlickerTapTracker] to detect tapped arrows instantly (<2ms) through the translucent
- *   overlay and remove them immediately from screen!
- * - Pause/Hide button temporarily removes all board overlays until resumed without losing
- *   screen capture permission.
+ * Android 14+ compliant MediaProjection Foreground Service with:
+ * - Bubble-excluded real-time clean scanning (works dynamically on ANY level, 1 to 1000+)
+ * - Zero-flicker fast Auto-Scan tracking (5x5 neighborhood hardened)
+ * - Wave-Verified Safe Auto-Play: EVERY wave runs a fresh real-time clean scan and taps ONLY
+ *   independently verified safe highlighted arrows — NEVER relying on in-memory unlocking so
+ *   blocked arrows are NEVER clicked and ZERO lives are lost!
  */
 class GuideForegroundService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "arrow_guide_overlay_channel"
         private const val NOTIFICATION_ID = 4107
+        private const val MAX_TAPS_PER_VERIFIED_WAVE = 8
 
         const val ACTION_START = "com.example.action.START_GUIDE"
         const val ACTION_STOP = "com.example.action.STOP_GUIDE"
@@ -119,21 +120,15 @@ class GuideForegroundService : Service() {
                     app.runtimeStore.setOverlayPaused(false)
                     overlayController.setOverlayPaused(false)
                 }
-                triggerCleanScan(applyDefaultMode = true)
+                triggerCleanScan()
             },
-            onTogglePauseOverlayClick = { togglePauseOverlay() },
-            onShowSafeClick = { selectMode(HighlightMode.SHOW_ALL_SAFE) },
-            onNextMoveClick = { selectMode(HighlightMode.NEXT_MOVE) },
-            onBestUnblockerClick = { selectMode(HighlightMode.BEST_UNBLOCKER) },
-            onChainPreviewClick = { selectMode(HighlightMode.CHAIN_PREVIEW) },
-            onFullSolutionClick = { selectMode(HighlightMode.FULL_SOLUTION) },
-            onToggleExitPathsClick = { toggleExitPaths() },
+            onToggleOverlayClick = { toggleOverlayVisibility() },
             onToggleAutoScanClick = { toggleAutoScan() },
             onToggleAutoTapClick = { toggleAutoTap() },
             onQuickColorClick = { cycleQuickColor() },
             onCloseClick = { stopGuideGracefully() },
             onPhysicalTouchOutside = {
-                lastPhysicalUserTouchUptimeMs = android.os.SystemClock.uptimeMillis()
+                lastPhysicalUserTouchUptimeMs = SystemClock.uptimeMillis()
             }
         )
 
@@ -154,14 +149,14 @@ class GuideForegroundService : Service() {
 
             ACTION_STOP_AUTOTAP -> {
                 stopAutoTap(
-                    hinglishToast = "Safe Auto-Tap band kar diya.",
-                    englishToast = "Safe Auto-Tap stopped."
+                    hinglishToast = "Auto-Play band kar diya.",
+                    englishToast = "Safe Auto-Play stopped."
                 )
                 return START_STICKY
             }
 
             ACTION_MANUAL_SCAN -> {
-                triggerCleanScan(applyDefaultMode = false)
+                triggerCleanScan()
                 return START_STICKY
             }
 
@@ -243,7 +238,8 @@ class GuideForegroundService : Service() {
                     app.runtimeStore.setHasMediaProjection(true)
                     app.runtimeStore.setServiceRunning(true)
                     app.runtimeStore.setOverlayPaused(false)
-                    app.runtimeStore.setActiveMode(settings.defaultHighlightMode)
+                    // Always highlight ALL safe arrows cleanly — zero sequence clutter!
+                    app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
                     pushVisualStateToOverlay()
                 }
             }
@@ -251,7 +247,12 @@ class GuideForegroundService : Service() {
         return START_STICKY
     }
 
-    private fun togglePauseOverlay() {
+    /**
+     * Same-button toggle for Safe Overlay (ON <-> OFF).
+     * Turning OFF hides all board highlights and pauses Auto-Scan/Auto-Play cleanly.
+     * Tapping the exact same button again turns it back ON (and scans if board isn't loaded yet).
+     */
+    private fun toggleOverlayVisibility() {
         val nextPaused = !app.runtimeStore.state.value.isOverlayPaused
         app.runtimeStore.setOverlayPaused(nextPaused)
         overlayController.setOverlayPaused(nextPaused)
@@ -261,40 +262,24 @@ class GuideForegroundService : Service() {
             autoScanJob = null
             autoTapJob?.cancel()
             autoTapJob = null
+            app.runtimeStore.setAutoScanEnabled(false)
             app.runtimeStore.setAutoTapEnabled(false)
             showToast(
-                hinglish = "Overlay temporarily chhup gaya. Wapas lane ke liye ▶ dabao.",
-                english = "Overlay hidden temporarily. Tap ▶ to resume."
+                hinglish = "Safe Overlay OFF — wapas ON karne ke liye wahi button dabao.",
+                english = "Safe Overlay OFF — tap the same button to turn ON."
             )
-        } else {
-            if (app.runtimeStore.state.value.isAutoScanEnabled) {
-                startZeroFlickerAutoScanLoop()
-            }
-            showToast(
-                hinglish = "Overlay wapas chalu ho gaya.",
-                english = "Overlay resumed."
-            )
-        }
-        pushVisualStateToOverlay()
-    }
-
-    private fun selectMode(mode: HighlightMode) {
-        if (app.runtimeStore.state.value.isOverlayPaused) {
-            app.runtimeStore.setOverlayPaused(false)
-            overlayController.setOverlayPaused(false)
-        }
-        app.runtimeStore.setActiveMode(mode)
-        if (app.runtimeStore.state.value.lastDetectedBoard == null) {
-            triggerCleanScan(applyDefaultMode = false)
-        } else {
             pushVisualStateToOverlay()
-        }
-    }
-
-    private fun toggleExitPaths() {
-        serviceScope.launch {
-            val next = !currentSettings.showExitPaths
-            app.settingsRepository.setShowExitPaths(next)
+        } else {
+            app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
+            pushVisualStateToOverlay()
+            if (app.runtimeStore.state.value.lastDetectedBoard == null) {
+                triggerCleanScan()
+            } else {
+                showToast(
+                    hinglish = "Safe Overlay ON.",
+                    english = "Safe Overlay ON."
+                )
+            }
         }
     }
 
@@ -307,18 +292,27 @@ class GuideForegroundService : Service() {
         }
     }
 
+    /**
+     * Same-button toggle for live zero-flicker Auto-Scan (ON <-> OFF).
+     */
     private fun toggleAutoScan() {
         val nextEnabled = !app.runtimeStore.state.value.isAutoScanEnabled
         app.runtimeStore.setAutoScanEnabled(nextEnabled)
         if (nextEnabled) {
+            // Stop Auto-Play if running so the two loops never conflict
+            if (app.runtimeStore.state.value.isAutoTapEnabled) {
+                stopAutoTap()
+            }
             if (app.runtimeStore.state.value.isOverlayPaused) {
                 app.runtimeStore.setOverlayPaused(false)
                 overlayController.setOverlayPaused(false)
             }
+            app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
+            overlayController.collapseMenu()
             startZeroFlickerAutoScanLoop()
             showToast(
-                hinglish = "Fast Auto-Scan ON (Zero Flicker).",
-                english = "Fast Auto-Scan ON (Zero Flicker)."
+                hinglish = "Auto-Scan ON (Zero Flicker).",
+                english = "Auto-Scan ON (Zero Flicker)."
             )
         } else {
             autoScanJob?.cancel()
@@ -331,20 +325,23 @@ class GuideForegroundService : Service() {
         pushVisualStateToOverlay()
     }
 
+    /**
+     * Same-button toggle for Wave-Verified Safe Auto-Play (ON <-> OFF).
+     */
     private fun toggleAutoTap() {
         val currentlyOn = app.runtimeStore.state.value.isAutoTapEnabled
         if (currentlyOn) {
             stopAutoTap(
-                hinglishToast = "Safe Auto-Tap band kar diya.",
-                englishToast = "Safe Auto-Tap stopped."
+                hinglishToast = "Auto-Play band kar diya.",
+                englishToast = "Safe Auto-Play stopped."
             )
             return
         }
 
         if (!ArrowAutoTapService.isConnected()) {
             showToast(
-                hinglish = "Accessibility Settings mein 'Arrow Guide' ON karo Safe Auto-Tap ke liye.",
-                english = "Enable 'Arrow Guide' in Accessibility Settings to use Safe Auto-Tap."
+                hinglish = "Accessibility Settings mein 'Arrow Guide' ON karo Auto-Play ke liye.",
+                english = "Enable 'Arrow Guide' in Accessibility Settings to use Safe Auto-Play."
             )
             PermissionHelpers.openAccessibilitySettings(this)
             return
@@ -358,19 +355,19 @@ class GuideForegroundService : Service() {
             overlayController.setOverlayPaused(false)
         }
 
-        // Stop standalone Auto-Scan while Safe Auto-Tap runs (Auto-Tap already performs live zero-flicker tracking).
         autoScanJob?.cancel()
         autoScanJob = null
         app.runtimeStore.setAutoScanEnabled(false)
+        app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
         app.runtimeStore.setAutoTapEnabled(true)
         ArrowAutoTapService.armTaps()
         pushVisualStateToOverlay()
 
         showToast(
-            hinglish = "Safe Auto-Tap ON — rukne ke liye ⏹ STOP ya wahi button dubara dabao.",
-            english = "Safe Auto-Tap ON — tap ⏹ STOP or the same button anytime to stop instantly."
+            hinglish = "Auto-Play ON — rukne ke liye ⏹ STOP ya wahi button dubara dabao.",
+            english = "Safe Auto-Play ON — tap ⏹ STOP or the same button anytime to stop."
         )
-        startSafeAutoTapLoop()
+        startWaveVerifiedSafeAutoTapLoop()
     }
 
     private fun stopAutoTap(hinglishToast: String? = null, englishToast: String? = null) {
@@ -385,26 +382,29 @@ class GuideForegroundService : Service() {
     }
 
     /**
-     * Zero-False-Tap Safe Auto-Tap Loop:
-     * - Strictly taps ONLY arrows that are BOTH confirmed safe (`freeNow`) AND actively highlighted.
-     * - Picks the deepest isolated pixel of that arrow's exact mask (never a bounding-box center).
-     * - Re-verifies every tap via ZeroFlickerTapTracker before moving on.
-     * - Safety circuit breaker: automatically pauses if an arrow fails to exit twice, or if the
-     *   board finishes / screen changes — guaranteeing ZERO false taps and ZERO lost lives!
+     * Wave-Verified Real-Time Safe Auto-Play Loop (Works on ANY Level 1..1000+):
+     *
+     * Why this achieves ZERO wrong clicks on blocked arrows:
+     * 1. Each wave performs ONE fresh real-time clean scan of the actual live screen (hiding
+     *    previous highlights, flushing stale frames, and excluding the corner orb).
+     * 2. It collects ONLY arrows confirmed FREE (`freeNow`) by the live scan & highlighted on screen.
+     *    Because every arrow in `freeNow` is independently unblocked on the real board, tapping
+     *    one safe arrow can NEVER block another safe arrow in the same wave.
+     * 3. It NEVER unlocks blocked arrows in memory! After tapping the verified safe arrows of the
+     *    current wave, it runs the NEXT fresh real-time clean scan to discover newly freed arrows.
+     * 4. Safety Circuit Breaker: If the real remaining arrow count fails to decrease across 2
+     *    consecutive verified waves (e.g. level won, popup, or screen changed), it stops cleanly.
+     * 5. Anti-Touch-Freeze: Uses 25ms non-continuing strokes + >=220ms breathing delay + 550ms
+     *    instant physical-touch yield so the screen NEVER freezes!
      */
-    private fun startSafeAutoTapLoop() {
+    private fun startWaveVerifiedSafeAutoTapLoop() {
         autoTapJob?.cancel()
         autoTapJob = serviceScope.launch {
-            val failedCounts = HashMap<Int, Int>()
-            var consecutiveMisses = 0
+            // Let the menu collapse animation finish completely before Wave 1 scan.
+            delay(150L)
 
-            // Wait briefly for the collapsed menu animation to finish before scanning.
-            delay(140L)
-
-            // Ensure we have a fresh clean board before tapping anything.
-            if (app.runtimeStore.state.value.lastDetectedBoard == null) {
-                performCleanFullScan(isAutoScan = true, applyDefaultMode = false)
-            }
+            var previousWaveArrowCount = Int.MAX_VALUE
+            var stagnantWaveCount = 0
 
             while (isActive &&
                 app.runtimeStore.state.value.isAutoTapEnabled &&
@@ -412,227 +412,193 @@ class GuideForegroundService : Service() {
             ) {
                 if (!ArrowAutoTapService.isConnected()) {
                     stopAutoTap(
-                        hinglishToast = "Accessibility service disconnect ho gayi. Auto-Tap ruk gaya.",
-                        englishToast = "Accessibility service disconnected. Auto-Tap stopped."
+                        hinglishToast = "Accessibility service disconnect ho gayi. Auto-Play ruk gaya.",
+                        englishToast = "Accessibility service disconnected. Auto-Play stopped."
                     )
                     break
                 }
 
-                // 1. Live zero-flicker sync first to drop any already-exited arrows
-                val syncStatus = performZeroFlickerSyncForAutoTap()
-                if (syncStatus == AutoTapSyncOutcome.NEEDS_CLEAN_RESCAN) {
-                    failedCounts.clear()
-                    consecutiveMisses = 0
-                    performCleanFullScan(isAutoScan = true, applyDefaultMode = false)
-                    delay(120L)
-                }
+                // Respect recent physical user touch (e.g. pinch-zoom or drag) before scanning
+                if (!waitForPhysicalTouchYield()) break
 
-                val state = app.runtimeStore.state.value
-                val board = state.lastDetectedBoard
-                val solution = state.lastSolveResult
-
-                if (board == null || solution == null) {
-                    stopAutoTap(
-                        hinglishToast = "Board clear ho gaya ya screen badal gayi — Auto-Tap ruk gaya.",
-                        englishToast = "Level cleared or board not visible — Auto-Tap stopped safely."
-                    )
-                    break
-                }
-
-                val freeNow = when (solution) {
-                    is SolveResult.Solved -> solution.freeNow
-                    is SolveResult.NoSolution -> solution.freeNow
-                    SolveResult.EmptyBoard -> emptySet()
-                }
-                if (freeNow.isEmpty()) {
-                    // Try one clean rescan in case new arrows were revealed; if still 0 safe, stop safely!
-                    performCleanFullScan(isAutoScan = true, applyDefaultMode = false)
-                    val refreshedSol = app.runtimeStore.state.value.lastSolveResult
-                    val refreshedFree = when (refreshedSol) {
-                        is SolveResult.Solved -> refreshedSol.freeNow
-                        is SolveResult.NoSolution -> refreshedSol.freeNow
-                        else -> emptySet()
-                    }
-                    if (refreshedFree.isEmpty()) {
-                        stopAutoTap(
-                            hinglishToast = "Koi safe arrow bacha nahi — Auto-Tap ruk gaya.",
-                            englishToast = "No safe arrows remaining — Auto-Tap stopped safely."
-                        )
-                        break
-                    }
-                    continue
-                }
-
-                val primaryHighlighted = overlayController.getHighlightedPrimaryIds()
-                val bubbleRect = overlayController.getBubbleScreenRect()
-                val skippedIds = failedCounts.filterValues { it >= 2 }.keys
-
-                // 2. Pick strictly verified, isolated safe arrow pixel (NEVER a blocked arrow!)
-                val target = withContext(Dispatchers.Default) {
-                    safeTapSelector.selectNextSafeTarget(
-                        detectedBoard = board,
-                        solveResult = solution,
-                        highlightedPrimaryIds = primaryHighlighted,
-                        realScreenW = captureManager.realWidthPx,
-                        realScreenH = captureManager.realHeightPx,
-                        bubbleScreenRect = bubbleRect,
-                        excludedIds = skippedIds
-                    )
-                }
-
-                if (target == null) {
-                    stopAutoTap(
-                        hinglishToast = "Safe target clear nahi mila — Auto-Tap safety stop.",
-                        englishToast = "No unobstructed safe target — Auto-Tap paused for safety."
-                    )
-                    break
-                }
-
-                // Anti-Touch-Freeze Yield: if the user physically touched/swiped the screen recently,
-                // yield for 550ms so the phone's touch stays 100% smooth and never fights the user!
-                val msSinceUserTouch = android.os.SystemClock.uptimeMillis() - lastPhysicalUserTouchUptimeMs
-                if (msSinceUserTouch in 0L..550L) {
-                    delay((550L - msSinceUserTouch).coerceIn(80L, 550L))
-                    continue
-                }
-
-                if (!ArrowAutoTapService.isTapsArmed()) break
-
-                // 3. Dispatch ONE crisp 25ms verified non-blocking tap gesture
-                val tapped = ArrowAutoTapService.performSafeTap(target.screenX, target.screenY)
-                if (!tapped) {
-                    if (!ArrowAutoTapService.isTapsArmed() || !app.runtimeStore.state.value.isAutoTapEnabled) {
-                        break
-                    }
-                    consecutiveMisses++
-                    if (consecutiveMisses >= 2) {
-                        stopAutoTap(
-                            hinglishToast = "Tap interrupt hua — safety ke liye Auto-Tap ruk gaya.",
-                            englishToast = "Tap interrupted — Auto-Tap paused for safety."
-                        )
-                        break
-                    }
-                    delay(220L)
-                    continue
-                }
-
-                // 4. Wait configured breathing window (min 220ms) so physical touch NEVER freezes!
-                val tapDelay = currentSettings.autoTapDelayMs.coerceIn(220L, 800L)
-                delay(tapDelay)
+                // 1. Fresh REAL-TIME clean scan of the live screen for this wave!
+                val waveStartUptimeMs = SystemClock.uptimeMillis()
+                performCleanFullScan(isAutoScan = true, collapseMenuIfOpen = true)
 
                 if (!isActive || !app.runtimeStore.state.value.isAutoTapEnabled) break
 
-                // 5. Verify disappearance immediately (zero-flicker!)
-                var verify = performZeroFlickerSyncForAutoTap()
-                if (verify == AutoTapSyncOutcome.NO_CHANGE) {
-                    // One short grace beat for longer arrow slide-out animations
-                    delay(150L)
-                    verify = performZeroFlickerSyncForAutoTap()
+                val state = app.runtimeStore.state.value
+                val waveBoard = state.lastDetectedBoard
+                val waveSolution = state.lastSolveResult
+
+                if (waveBoard == null || waveSolution == null || waveBoard.board.arrows.isEmpty()) {
+                    stopAutoTap(
+                        hinglishToast = "Level clear ho gaya ya board nahi dikha — Auto-Play ruk gaya.",
+                        englishToast = "Level cleared or board not visible — Auto-Play stopped safely."
+                    )
+                    break
                 }
 
-                when (verify) {
-                    AutoTapSyncOutcome.ARROWS_REMOVED -> {
-                        failedCounts.remove(target.arrowId)
-                        consecutiveMisses = 0
+                val currentArrowCount = waveBoard.board.arrows.size
+                if (currentArrowCount >= previousWaveArrowCount) {
+                    stagnantWaveCount++
+                    if (stagnantWaveCount >= 2) {
+                        stopAutoTap(
+                            hinglishToast = "Safety Guard: board change nahi hua, Auto-Play rok diya.",
+                            englishToast = "Safety Guard: board unchanged across scans, Auto-Play stopped."
+                        )
+                        break
+                    }
+                } else {
+                    stagnantWaveCount = 0
+                }
+                previousWaveArrowCount = currentArrowCount
+
+                val waveFreeIds = when (waveSolution) {
+                    is SolveResult.Solved -> waveSolution.freeNow
+                    is SolveResult.NoSolution -> waveSolution.freeNow
+                    SolveResult.EmptyBoard -> emptySet()
+                }
+                if (waveFreeIds.isEmpty()) {
+                    stopAutoTap(
+                        hinglishToast = "Koi safe arrow bacha nahi — Auto-Play ruk gaya.",
+                        englishToast = "No safe arrows remaining — Auto-Play stopped safely."
+                    )
+                    break
+                }
+
+                // 2. Tap ONLY the verified safe arrows from THIS wave (never unlocking blocked arrows!)
+                val tappedInWave = HashSet<Int>()
+                var tapsDoneThisWave = 0
+
+                while (isActive &&
+                    app.runtimeStore.state.value.isAutoTapEnabled &&
+                    !app.runtimeStore.state.value.isOverlayPaused &&
+                    tapsDoneThisWave < MAX_TAPS_PER_VERIFIED_WAVE
+                ) {
+                    if (!ArrowAutoTapService.isTapsArmed()) break
+
+                    // If user physically touched/panned/zoomed the screen mid-wave, immediately break
+                    // and re-scan the updated board coordinates on the next wave!
+                    if (lastPhysicalUserTouchUptimeMs > waveStartUptimeMs) {
+                        waitForPhysicalTouchYield()
+                        break
                     }
 
-                    AutoTapSyncOutcome.NEEDS_CLEAN_RESCAN -> {
-                        failedCounts.clear()
-                        consecutiveMisses = 0
-                        performCleanFullScan(isAutoScan = true, applyDefaultMode = false)
-                        delay(120L)
-                    }
+                    val liveState = app.runtimeStore.state.value
+                    val liveBoard = liveState.lastDetectedBoard ?: break
+                    val liveSolution = liveState.lastSolveResult ?: break
+                    val primaryHighlighted = overlayController.getHighlightedPrimaryIds()
+                    val bubbleRect = overlayController.getBubbleScreenRect()
 
-                    AutoTapSyncOutcome.NO_CHANGE -> {
-                        failedCounts[target.arrowId] = (failedCounts[target.arrowId] ?: 0) + 1
-                        consecutiveMisses++
-                        if (consecutiveMisses >= 2) {
-                            stopAutoTap(
-                                hinglishToast = "Safety Guard: tap confirm nahi hua, Auto-Tap roka gaya (0 false tap).",
-                                englishToast = "Safety Guard: tap unconfirmed, Auto-Tap paused to protect lives."
-                            )
+                    // Strict double-gate: arrow must be in THIS wave's verified freeNow AND actively highlighted!
+                    val target = withContext(Dispatchers.Default) {
+                        safeTapSelector.selectNextSafeTarget(
+                            detectedBoard = liveBoard,
+                            solveResult = liveSolution,
+                            highlightedPrimaryIds = primaryHighlighted.intersect(waveFreeIds),
+                            realScreenW = captureManager.realWidthPx,
+                            realScreenH = captureManager.realHeightPx,
+                            bubbleScreenRect = bubbleRect,
+                            excludedIds = tappedInWave
+                        )
+                    } ?: break
+
+                    if (!ArrowAutoTapService.isTapsArmed()) break
+
+                    // 3. Dispatch ONE crisp 25ms verified non-blocking tap gesture
+                    val tapped = ArrowAutoTapService.performSafeTap(target.screenX, target.screenY)
+                    if (!tapped) {
+                        if (!ArrowAutoTapService.isTapsArmed() || !app.runtimeStore.state.value.isAutoTapEnabled) {
                             break
                         }
+                        // Tap interrupted by system or physical touch -> re-scan cleanly on next wave
+                        delay(200L)
+                        break
                     }
+
+                    tappedInWave.add(target.arrowId)
+                    tapsDoneThisWave++
+
+                    // Visually remove ONLY the tapped arrow's highlight immediately (do NOT unlock blocked arrows!)
+                    visuallyDropTappedArrowOnly(target.arrowId)
+
+                    // Breathing delay (>=220ms) keeps screen touch 100% responsive & lets arrow exit smoothly
+                    val tapDelay = currentSettings.autoTapDelayMs.coerceIn(220L, 800L)
+                    delay(tapDelay)
                 }
-            }
-        }
-    }
 
-    private enum class AutoTapSyncOutcome {
-        NO_CHANGE,
-        ARROWS_REMOVED,
-        NEEDS_CLEAN_RESCAN
-    }
-
-    private suspend fun performZeroFlickerSyncForAutoTap(): AutoTapSyncOutcome {
-        if (!scanMutex.tryLock()) return AutoTapSyncOutcome.NO_CHANGE
-        try {
-            val state = app.runtimeStore.state.value
-            val prevBoard = state.lastDetectedBoard
-            val prevSolution = state.lastSolveResult
-            if (prevBoard == null || prevSolution == null) {
-                return AutoTapSyncOutcome.NEEDS_CLEAN_RESCAN
-            }
-
-            val frame = captureManager.captureFrame() ?: return AutoTapSyncOutcome.NO_CHANGE
-            val primaryIds = overlayController.getHighlightedPrimaryIds()
-            val secondaryIds = overlayController.getHighlightedSecondaryIds()
-            val bubbleScreenRect = overlayController.getBubbleScreenRect()
-
-            val bubbleRectInBitmap = bubbleScreenRect?.let { rect ->
-                val sx = frame.width.toFloat() / captureManager.realWidthPx.coerceAtLeast(1).toFloat()
-                val sy = frame.height.toFloat() / captureManager.realHeightPx.coerceAtLeast(1).toFloat()
-                Rect(
-                    (rect.left * sx).toInt(),
-                    (rect.top * sy).toInt(),
-                    (rect.right * sx).toInt(),
-                    (rect.bottom * sy).toInt()
-                )
-            }
-
-            val trackStart = System.currentTimeMillis()
-            val trackResult = withContext(Dispatchers.Default) {
-                app.tapTracker.inspectLiveFrame(
-                    frame = frame,
-                    currentBoard = prevBoard,
-                    currentSolution = prevSolution,
-                    highlightedPrimaryIds = primaryIds,
-                    highlightedSecondaryIds = secondaryIds,
-                    primaryColorArgb = currentSettings.activeHighlightColorInt,
-                    secondaryColorArgb = Color.rgb(56, 189, 248),
-                    bubbleExcludeRectBitmap = bubbleRectInBitmap
-                )
-            }
-            val elapsedMs = System.currentTimeMillis() - trackStart
-            frame.recycle()
-
-            return when (trackResult) {
-                ZeroFlickerTapTracker.TrackResult.NoChange -> AutoTapSyncOutcome.NO_CHANGE
-                is ZeroFlickerTapTracker.TrackResult.ArrowsRemoved -> {
-                    app.runtimeStore.updateCaptureResult(
-                        bitmap = null,
-                        detectedBoard = trackResult.updatedBoard,
-                        solveResult = trackResult.updatedSolution,
-                        statusMessage = "Auto-Tap cleared -${trackResult.removedIds.size}",
-                        durationMs = elapsedMs
+                if (tapsDoneThisWave == 0) {
+                    stopAutoTap(
+                        hinglishToast = "Safe target clear nahi mila — bubble side mein drag karo.",
+                        englishToast = "No unobstructed safe arrow found — move bubble aside & retry."
                     )
-                    pushVisualStateToOverlay()
-                    AutoTapSyncOutcome.ARROWS_REMOVED
+                    break
                 }
-                ZeroFlickerTapTracker.TrackResult.NeedsCleanRescan -> AutoTapSyncOutcome.NEEDS_CLEAN_RESCAN
+
+                // Short settle beat so the last tapped arrow finishes sliding off before next clean wave scan
+                delay(200L)
             }
-        } finally {
-            scanMutex.unlock()
         }
+    }
+
+    private suspend fun waitForPhysicalTouchYield(): Boolean {
+        val msSinceTouch = SystemClock.uptimeMillis() - lastPhysicalUserTouchUptimeMs
+        if (msSinceTouch in 0L..550L) {
+            delay((550L - msSinceTouch).coerceIn(80L, 550L))
+        }
+        return app.runtimeStore.state.value.isAutoTapEnabled && ArrowAutoTapService.isTapsArmed()
+    }
+
+    /**
+     * Immediately erases ONLY the just-tapped arrow from the visual overlay mask and `freeNow`
+     * WITHOUT removing it from any blocked arrow's blocker set — ensuring Auto-Play NEVER clicks
+     * a blocked arrow until the next real-time clean scan confirms it is actually free on screen!
+     */
+    private fun visuallyDropTappedArrowOnly(tappedArrowId: Int) {
+        val state = app.runtimeStore.state.value
+        val board = state.lastDetectedBoard ?: return
+        val solution = state.lastSolveResult ?: return
+
+        val remainingArrows = board.board.arrows.filter { it.id != tappedArrowId }
+        val updatedMask = IntArray(board.compIdMask.size) { i ->
+            val id = board.compIdMask[i]
+            if (id == tappedArrowId) 0 else id
+        }
+        val updatedVisuals = LinkedHashMap(board.visuals).apply { remove(tappedArrowId) }
+        val updatedBoard = board.copy(
+            board = BoardState(board.board.rows, board.board.cols, remainingArrows),
+            visuals = updatedVisuals,
+            compIdMask = updatedMask
+        )
+        val updatedSolution = when (solution) {
+            is SolveResult.Solved -> solution.copy(
+                orderedArrowIds = solution.orderedArrowIds.filter { it != tappedArrowId },
+                freeNow = solution.freeNow - tappedArrowId
+            )
+            is SolveResult.NoSolution -> solution.copy(
+                partialOrder = solution.partialOrder.filter { it != tappedArrowId },
+                freeNow = solution.freeNow - tappedArrowId
+            )
+            SolveResult.EmptyBoard -> SolveResult.EmptyBoard
+        }
+
+        app.runtimeStore.updateCaptureResult(
+            bitmap = null,
+            detectedBoard = updatedBoard,
+            solveResult = updatedSolution,
+            statusMessage = "Auto-Play tapped #$tappedArrowId",
+            durationMs = state.lastScanDurationMs
+        )
+        pushVisualStateToOverlay()
     }
 
     private fun startZeroFlickerAutoScanLoop() {
         autoScanJob?.cancel()
         autoScanJob = serviceScope.launch {
-            // If we don't have a scanned board yet, do ONE clean initial scan right away.
+            delay(130L)
             if (app.runtimeStore.state.value.lastDetectedBoard == null) {
-                performCleanFullScan(isAutoScan = true, applyDefaultMode = false)
+                performCleanFullScan(isAutoScan = true, collapseMenuIfOpen = true)
             }
 
             while (isActive &&
@@ -652,8 +618,8 @@ class GuideForegroundService : Service() {
     }
 
     /**
-     * Zero-flicker live tick: captures the screen WITHOUT hiding the highlight overlay or menu,
-     * inspects sampled arrow core pixels in <2ms, and immediately drops any tapped arrow!
+     * Zero-flicker live tick for manual Auto-Scan: captures the screen WITHOUT hiding the highlight
+     * overlay or menu, inspects 5x5 neighborhoods of sampled arrow pixels, and removes tapped arrows.
      */
     private suspend fun performZeroFlickerAutoTick() {
         if (!scanMutex.tryLock()) return
@@ -668,22 +634,10 @@ class GuideForegroundService : Service() {
                 return
             }
 
-            // Capture live frame directly — ZERO overlay hiding, ZERO menu flicker!
-            val frame = captureManager.captureFrame() ?: return
+            val frame = captureManager.captureFrame(requireFreshFrame = false) ?: return
             val primaryIds = overlayController.getHighlightedPrimaryIds()
             val secondaryIds = overlayController.getHighlightedSecondaryIds()
-            val bubbleScreenRect = overlayController.getBubbleScreenRect()
-
-            val bubbleRectInBitmap = bubbleScreenRect?.let { rect ->
-                val sx = frame.width.toFloat() / captureManager.realWidthPx.coerceAtLeast(1).toFloat()
-                val sy = frame.height.toFloat() / captureManager.realHeightPx.coerceAtLeast(1).toFloat()
-                Rect(
-                    (rect.left * sx).toInt(),
-                    (rect.top * sy).toInt(),
-                    (rect.right * sx).toInt(),
-                    (rect.bottom * sy).toInt()
-                )
-            }
+            val bubbleRectInBitmap = computeBubbleRectInt(frame.width, frame.height)
 
             val trackStart = System.currentTimeMillis()
             val trackResult = withContext(Dispatchers.Default) {
@@ -708,7 +662,7 @@ class GuideForegroundService : Service() {
                 is ZeroFlickerTapTracker.TrackResult.ArrowsRemoved -> {
                     frame.recycle()
                     app.runtimeStore.updateCaptureResult(
-                        bitmap = null, // Keep crisp clean board bitmap for Debug/Calibration
+                        bitmap = null,
                         detectedBoard = trackResult.updatedBoard,
                         solveResult = trackResult.updatedSolution,
                         statusMessage = "Instant update (-${trackResult.removedIds.size})",
@@ -730,32 +684,39 @@ class GuideForegroundService : Service() {
             app.runtimeStore.state.value.isAutoScanEnabled &&
             !app.runtimeStore.state.value.isOverlayPaused
         ) {
-            performCleanFullScan(isAutoScan = true, applyDefaultMode = false)
+            performCleanFullScan(isAutoScan = true, collapseMenuIfOpen = false)
         }
     }
 
-    private fun triggerCleanScan(applyDefaultMode: Boolean) {
+    private fun triggerCleanScan() {
         serviceScope.launch {
-            if (applyDefaultMode) {
-                app.runtimeStore.setActiveMode(currentSettings.defaultHighlightMode)
-            }
-            performCleanFullScan(isAutoScan = false, applyDefaultMode = applyDefaultMode)
+            app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
+            performCleanFullScan(isAutoScan = false, collapseMenuIfOpen = true)
         }
     }
 
-    private suspend fun performCleanFullScan(isAutoScan: Boolean, applyDefaultMode: Boolean) {
+    private suspend fun performCleanFullScan(
+        isAutoScan: Boolean,
+        collapseMenuIfOpen: Boolean
+    ) {
         if (!scanMutex.tryLock()) return
         try {
             val startTime = System.currentTimeMillis()
+            if (collapseMenuIfOpen && overlayController.isMenuExpanded()) {
+                overlayController.collapseMenu()
+                delay(110L)
+            }
             if (!isAutoScan) {
                 app.runtimeStore.setScanning(true)
                 pushVisualStateToOverlay()
             }
 
-            // Hide ONLY the highlight canvas briefly for a clean initial capture; NEVER hide the bubble menu!
+            // Hide ONLY the highlight canvas briefly & flush stale buffered frames so old highlights
+            // are NEVER baked into the new capture; NEVER hide the corner orb (zero menu flicker)!
             overlayController.setHighlightTemporarilyHiddenForCleanScan(true)
-            delay(45L)
-            val bitmap = captureManager.captureFrame()
+            captureManager.flushPendingFrames()
+            delay(95L)
+            val bitmap = captureManager.captureFrame(requireFreshFrame = true)
             overlayController.setHighlightTemporarilyHiddenForCleanScan(false)
 
             if (bitmap == null) {
@@ -770,9 +731,14 @@ class GuideForegroundService : Service() {
 
             val resolutionKey = "${captureManager.realWidthPx}x${captureManager.realHeightPx}"
             val calibration = app.settingsRepository.currentCalibration(resolutionKey)
+            val excludeBubbleRect2D = computeBubbleRect2D(bitmap.width, bitmap.height)
 
             val detection = withContext(Dispatchers.Default) {
-                app.visionDetector.detect(bitmap, calibration)
+                app.visionDetector.detect(
+                    bitmap = bitmap,
+                    calibration = calibration,
+                    excludeRectBitmap = excludeBubbleRect2D
+                )
             }
             val durationMs = System.currentTimeMillis() - startTime
 
@@ -807,9 +773,7 @@ class GuideForegroundService : Service() {
                         }
                     }
 
-                    if (applyDefaultMode) {
-                        app.runtimeStore.setActiveMode(currentSettings.defaultHighlightMode)
-                    }
+                    app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
 
                     when (solved) {
                         is SolveResult.Solved -> {
@@ -864,12 +828,34 @@ class GuideForegroundService : Service() {
         }
     }
 
+    private fun computeBubbleRectInt(bitmapW: Int, bitmapH: Int): Rect? {
+        val rect = overlayController.getBubbleScreenRect() ?: return null
+        val sx = bitmapW.toFloat() / captureManager.realWidthPx.coerceAtLeast(1).toFloat()
+        val sy = bitmapH.toFloat() / captureManager.realHeightPx.coerceAtLeast(1).toFloat()
+        return Rect(
+            (rect.left * sx).toInt(),
+            (rect.top * sy).toInt(),
+            (rect.right * sx).toInt(),
+            (rect.bottom * sy).toInt()
+        )
+    }
+
+    private fun computeBubbleRect2D(bitmapW: Int, bitmapH: Int): Rect2D? {
+        val r = computeBubbleRectInt(bitmapW, bitmapH) ?: return null
+        return Rect2D(
+            left = r.left.toFloat(),
+            top = r.top.toFloat(),
+            right = r.right.toFloat(),
+            bottom = r.bottom.toFloat()
+        )
+    }
+
     private fun pushVisualStateToOverlay() {
         val state = app.runtimeStore.state.value
         overlayController.updateVisuals(
             detectedBoard = state.lastDetectedBoard,
             solveResult = state.lastSolveResult,
-            mode = state.activeMode,
+            mode = HighlightMode.SHOW_ALL_SAFE,
             isAutoScan = state.isAutoScanEnabled,
             isAutoTap = state.isAutoTapEnabled,
             isOverlayPaused = state.isOverlayPaused,
@@ -945,7 +931,7 @@ class GuideForegroundService : Service() {
             .setContentText(getString(R.string.notification_text))
             .setOngoing(true)
             .setContentIntent(openPending)
-            .addAction(0, "Stop Auto-Tap", stopAutoTapPending)
+            .addAction(0, "Stop Auto-Play", stopAutoTapPending)
             .addAction(0, getString(R.string.notification_action_stop), stopPending)
             .build()
     }

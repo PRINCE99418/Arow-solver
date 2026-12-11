@@ -16,21 +16,17 @@ import android.widget.TextView
 import com.example.autotap.ArrowAutoTapService
 import com.example.data.AppLanguage
 import com.example.data.AppSettings
-import com.example.data.HighlightMode
 import kotlin.math.abs
 
 /**
- * Pro Dark-Glass Floating Assistant HUD.
+ * Clean, Clutter-Free Dark-Glass Floating Assistant HUD.
  *
- * Compact 2-column control deck designed to stay out of the puzzle board's way:
- * - Live counter badge: Safe count & remaining arrows
- * - Primary row: Scan | Pause/Hide Overlay (temporarily hides all highlights cleanly!)
- * - 2x3 Mode & Helper Grid:
- *     Show All Safe  |  Next Move (#1)
- *     Best Unblocker |  3-Step Chain
- *     Full Solution  |  Exit Path Beam (ON/OFF)
- * - Fast Controls Row: Auto-Scan (zero-flicker) | Quick Color Switch
- * - Exit Guide button
+ * Keeps ONLY the 4 essential working controls + Color + Exit:
+ * 1. Scan Now         — real-time clean scan of any level
+ * 2. Safe Overlay     — same button toggles ON / OFF cleanly
+ * 3. Auto-Scan        — same button toggles live zero-flicker tracking ON / OFF
+ * 4. Auto-Play        — same button toggles Wave-Verified Safe Auto-Tap ON / OFF (0ms stop!)
+ * Plus compact bottom row: Color | Exit, and a 1-tap red STOP pill beside the orb while Auto-Play runs.
  */
 @SuppressLint("ViewConstructor")
 class FloatingBubbleView(
@@ -38,13 +34,7 @@ class FloatingBubbleView(
     private val onDragBy: (dx: Int, dy: Int) -> Unit,
     private val onDragFinished: () -> Unit,
     private val onScanClick: () -> Unit,
-    private val onTogglePauseOverlayClick: () -> Unit,
-    private val onShowSafeClick: () -> Unit,
-    private val onNextMoveClick: () -> Unit,
-    private val onBestUnblockerClick: () -> Unit,
-    private val onChainPreviewClick: () -> Unit,
-    private val onFullSolutionClick: () -> Unit,
-    private val onToggleExitPathsClick: () -> Unit,
+    private val onToggleOverlayClick: () -> Unit,
     private val onToggleAutoScanClick: () -> Unit,
     private val onToggleAutoTapClick: () -> Unit,
     private val onQuickColorClick: () -> Unit,
@@ -53,7 +43,6 @@ class FloatingBubbleView(
 ) : LinearLayout(context) {
 
     private var expanded = false
-    private var activeMode: HighlightMode = HighlightMode.SHOW_ALL_SAFE
     private var autoScanOn: Boolean = false
     private var autoTapOn: Boolean = false
     private var overlayPaused: Boolean = false
@@ -71,16 +60,10 @@ class FloatingBubbleView(
 
     private val statsHeader: TextView
     private val btnScan: TextView
-    private val btnPauseHide: TextView
-    private val btnSafe: TextView
-    private val btnNext: TextView
-    private val btnBestUnblocker: TextView
-    private val btnChain: TextView
-    private val btnFull: TextView
-    private val btnExitRay: TextView
-    private val btnAuto: TextView
+    private val btnOverlayToggle: TextView
+    private val btnAutoScan: TextView
+    private val btnAutoPlay: TextView
     private val btnColor: TextView
-    private val btnAutoTap: TextView
     private val btnClose: TextView
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -94,7 +77,7 @@ class FloatingBubbleView(
         orientation = VERTICAL
         gravity = Gravity.START
 
-        // 1. Sleek docked glowing orb
+        // 1. Sleek docked corner orb
         val orbSize = dp(52)
         bubbleOrb = FrameLayout(context).apply {
             layoutParams = LayoutParams(orbSize, orbSize)
@@ -125,21 +108,21 @@ class FloatingBubbleView(
         bubbleOrb.addView(orbGlyph)
         bubbleOrb.addView(orbStatusDot)
 
-        // Compact 1-tap instant red STOP pill shown beside the orb whenever Safe Auto-Tap is active
+        // Compact 1-tap instant red STOP pill shown beside the orb whenever Auto-Play is active
         quickStopAutoTapPill = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             minHeight = dp(44)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(14), dp(6), dp(14), dp(6))
             elevation = dp(10).toFloat()
-            contentDescription = "Stop Safe Auto-Tap Immediately"
+            contentDescription = "Stop Safe Auto-Play Immediately"
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(44)).apply {
                 marginStart = dp(6)
                 gravity = Gravity.CENTER_VERTICAL
             }
             visibility = GONE
-            // Instant ACTION_DOWN kill-switch (0ms latency — cannot be swallowed by any gesture!)
+            // Instant ACTION_DOWN kill-switch (0ms latency — cannot be swallowed!)
             setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     ArrowAutoTapService.disarmImmediately()
@@ -161,11 +144,11 @@ class FloatingBubbleView(
             addView(quickStopAutoTapPill)
         }
 
-        // 2. Compact Dark-Glass Control Deck
+        // 2. Clean Compact Dark-Glass Control Deck (ONLY 4 core controls + Color/Exit)
         panelContainer = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(dp(10), dp(10), dp(10), dp(8))
-            layoutParams = LayoutParams(dp(236), LayoutParams.WRAP_CONTENT).apply {
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LayoutParams(dp(216), LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(8)
             }
             elevation = dp(14).toFloat()
@@ -176,43 +159,32 @@ class FloatingBubbleView(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(8)
             }
         }
         panelContainer.addView(statsHeader)
 
-        btnScan = createGridChip(bold = true) { onScanClick() }
-        btnPauseHide = createGridChip(bold = true) { onTogglePauseOverlayClick() }
-        panelContainer.addView(twoColumnRow(btnScan, btnPauseHide))
+        btnScan = createFullWidthButton { onScanClick() }
+        panelContainer.addView(btnScan)
 
-        btnSafe = createGridChip { onShowSafeClick() }
-        btnNext = createGridChip { onNextMoveClick() }
-        panelContainer.addView(twoColumnRow(btnSafe, btnNext))
+        btnOverlayToggle = createFullWidthButton { onToggleOverlayClick() }
+        panelContainer.addView(btnOverlayToggle)
 
-        btnBestUnblocker = createGridChip { onBestUnblockerClick() }
-        btnChain = createGridChip { onChainPreviewClick() }
-        panelContainer.addView(twoColumnRow(btnBestUnblocker, btnChain))
+        btnAutoScan = createFullWidthButton { onToggleAutoScanClick() }
+        panelContainer.addView(btnAutoScan)
 
-        btnFull = createGridChip { onFullSolutionClick() }
-        btnExitRay = createGridChip { onToggleExitPathsClick() }
-        panelContainer.addView(twoColumnRow(btnFull, btnExitRay))
-
-        btnAuto = createGridChip(bold = true) { onToggleAutoScanClick() }
-        btnColor = createGridChip { onQuickColorClick() }
-        panelContainer.addView(twoColumnRow(btnAuto, btnColor))
-
-        btnAutoTap = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        // Same button enables Auto-Play on tap AND immediately stops on ACTION_DOWN (0ms!) when ON.
+        btnAutoPlay = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
-            minHeight = dp(42)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            minHeight = dp(44)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
+                bottomMargin = dp(7)
             }
-            // Instant ACTION_DOWN stop when ON (same button turns OFF in 0ms!), normal tap to turn ON.
             setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -239,23 +211,27 @@ class FloatingBubbleView(
                 }
             }
         }
-        panelContainer.addView(btnAutoTap)
+        panelContainer.addView(btnAutoPlay)
 
-        btnClose = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            minHeight = dp(38)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2)
-            }
-            setOnClickListener {
-                ArrowAutoTapService.disarmImmediately()
-                onCloseClick()
-            }
+        // Bottom 2-button utility row: Color | Exit
+        btnColor = createSmallUtilityChip { onQuickColorClick() }
+        btnClose = createSmallUtilityChip {
+            ArrowAutoTapService.disarmImmediately()
+            onCloseClick()
         }
-        panelContainer.addView(btnClose)
+        val bottomRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            addView(
+                btnColor,
+                LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) }
+            )
+            addView(
+                btnClose,
+                LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(3) }
+            )
+        }
+        panelContainer.addView(bottomRow)
 
         addView(orbHeaderRow)
         addView(panelContainer)
@@ -266,7 +242,7 @@ class FloatingBubbleView(
 
     override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
         if (ev?.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-            // Detect genuine physical user touches anywhere else on the phone so Auto-Tap yields immediately!
+            // Detect genuine physical user touches anywhere else on the screen so Auto-Play yields immediately!
             if (autoTapOn && !ArrowAutoTapService.isWithinSyntheticTapWindow()) {
                 onPhysicalTouchOutside()
             }
@@ -275,30 +251,28 @@ class FloatingBubbleView(
         return super.dispatchTouchEvent(ev)
     }
 
-    private fun twoColumnRow(left: View, right: View): LinearLayout {
-        return LinearLayout(context).apply {
-            orientation = HORIZONTAL
+    private fun createFullWidthButton(onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            minHeight = dp(44)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            maxLines = 1
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(6)
             }
-            val leftParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(3)
-            }
-            val rightParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(3)
-            }
-            addView(left, leftParams)
-            addView(right, rightParams)
+            setOnClickListener { onClick() }
         }
     }
 
-    private fun createGridChip(bold: Boolean = false, onClick: () -> Unit): TextView {
+    private fun createSmallUtilityChip(onClick: () -> Unit): TextView {
         return TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            typeface = Typeface.create(Typeface.DEFAULT, if (bold) Typeface.BOLD else Typeface.NORMAL)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             minHeight = dp(40)
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             maxLines = 1
             setOnClickListener { onClick() }
         }
@@ -350,6 +324,8 @@ class FloatingBubbleView(
         }
     }
 
+    fun isPanelExpanded(): Boolean = expanded
+
     fun collapsePanel() {
         if (expanded) {
             expanded = false
@@ -359,7 +335,6 @@ class FloatingBubbleView(
     }
 
     fun updateState(
-        mode: HighlightMode,
         isAutoScan: Boolean,
         isAutoTap: Boolean,
         isPaused: Boolean,
@@ -368,7 +343,6 @@ class FloatingBubbleView(
         totalRemainingCount: Int,
         settings: AppSettings
     ) {
-        activeMode = mode
         autoScanOn = isAutoScan
         autoTapOn = isAutoTap
         overlayPaused = isPaused
@@ -385,6 +359,7 @@ class FloatingBubbleView(
         val amber = Color.rgb(245, 158, 11)
         val cyan = Color.rgb(56, 189, 248)
         val violet = Color.rgb(168, 85, 247)
+        val red = Color.rgb(239, 68, 68)
 
         val orbColor = when {
             overlayPaused -> amber
@@ -413,9 +388,9 @@ class FloatingBubbleView(
             setStroke(dp(1), Color.rgb(11, 15, 23))
         }
 
-        // Show compact 1-tap red STOP pill beside the orb whenever Auto-Tap is actively running
+        // Show compact 1-tap red STOP pill beside the orb whenever Auto-Play is active
         quickStopAutoTapPill.visibility = if (autoTapOn && !expanded) VISIBLE else GONE
-        quickStopAutoTapPill.text = if (isHi) "⏹ STOP" else "⏹ STOP"
+        quickStopAutoTapPill.text = "⏹ STOP"
         quickStopAutoTapPill.setTextColor(Color.WHITE)
         quickStopAutoTapPill.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -428,19 +403,19 @@ class FloatingBubbleView(
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(18).toFloat()
             setColor(Color.argb(242, 11, 16, 26))
-            setStroke(dp(1), withAlpha(if (autoTapOn) violet else accent, 125))
+            setStroke(dp(1), withAlpha(if (autoTapOn) violet else accent, 130))
         }
 
         // Live progress header
         statsHeader.text = when {
-            overlayPaused && isHi -> "⏸ OVERLAY RUKA HUA HAI"
-            overlayPaused -> "⏸ OVERLAY HIDDEN"
-            autoTapOn && remainingCount > 0 -> "⚡ AUTO-TAP • $safeCount Safe / $remainingCount"
-            autoTapOn -> "⚡ SAFE AUTO-TAP ACTIVE"
+            overlayPaused && isHi -> "⏸ OVERLAY BAND HAI"
+            overlayPaused -> "⏸ OVERLAY OFF"
+            autoTapOn && remainingCount > 0 -> "⚡ AUTO-PLAY • $safeCount Safe / $remainingCount"
+            autoTapOn -> "⚡ SAFE AUTO-PLAY ON"
             remainingCount > 0 && isHi -> "✓ $safeCount Safe  •  $remainingCount Baaki"
             remainingCount > 0 -> "✓ $safeCount Safe  •  $remainingCount Left"
-            isHi -> "⚡ Scan dabao board padhne ko"
-            else -> "⚡ Tap Scan over game board"
+            isHi -> "⚡ Board par Scan dabao"
+            else -> "⚡ Tap Scan on game board"
         }
         val headerColor = when {
             overlayPaused -> amber
@@ -454,79 +429,65 @@ class FloatingBubbleView(
             setColor(withAlpha(headerColor, 34))
         }
 
-        btnScan.text = when {
-            isScanning -> "⏳ ..."
-            isHi -> "⚡ Scan"
-            else -> "⚡ Scan"
-        }
-        btnPauseHide.text = when {
-            overlayPaused && isHi -> "▶ Chalu Karo"
-            overlayPaused -> "▶ Resume"
-            isHi -> "⏸ Hide Karo"
-            else -> "⏸ Hide"
-        }
-        btnSafe.text = if (isHi) "✓ All Safe" else "✓ All Safe"
-        btnNext.text = "① Next"
-        btnBestUnblocker.text = if (isHi) "🔥 Best Key" else "🔥 Best Key"
-        btnChain.text = if (isHi) "🔗 3-Step" else "🔗 3-Step"
-        btnFull.text = "1-2-3 All"
-        btnExitRay.text = if (currentSettings.showExitPaths) "📏 Ray: ON" else "📏 Ray: OFF"
-        btnAuto.text = if (autoScanOn) "● Auto: ON" else "○ Auto: OFF"
-        btnColor.text = if (isHi) "🎨 Color" else "🎨 Color"
-        btnAutoTap.text = when {
-            autoTapOn && isHi -> "⚡ Safe Auto-Tap: ON (Roko)"
-            autoTapOn -> "⚡ Safe Auto-Tap: ON (Stop)"
-            isHi -> "🤖 Safe Auto-Tap: OFF"
-            else -> "🤖 Safe Auto-Tap: OFF"
-        }
-        btnClose.text = if (isHi) "✕ Guide Band Karo" else "✕ Exit Guide"
-
         val idleBg = Color.argb(215, 22, 31, 46)
         val idleText = Color.rgb(226, 232, 240)
-        val idleBorder = Color.argb(85, 148, 163, 184)
+        val idleBorder = Color.argb(90, 148, 163, 184)
 
+        // 1. Scan Now
+        btnScan.text = when {
+            isScanning -> "⏳ Scanning..."
+            isHi -> "⚡ Scan Karo"
+            else -> "⚡ Scan Now"
+        }
         styleChip(btnScan, bg = accent, textColor = Color.rgb(8, 12, 20), border = accent)
+
+        // 2. Safe Overlay: ON / OFF (same button toggles!)
+        val overlayIsOn = !overlayPaused
+        btnOverlayToggle.text = when {
+            overlayIsOn && isHi -> "👁 Overlay: ON"
+            overlayIsOn -> "👁 Safe Overlay: ON"
+            isHi -> "👁 Overlay: OFF"
+            else -> "👁 Safe Overlay: OFF"
+        }
         styleChip(
-            btnPauseHide,
-            bg = if (overlayPaused) amber else Color.argb(65, 245, 158, 11),
-            textColor = if (overlayPaused) Color.rgb(15, 18, 24) else Color.rgb(253, 224, 71),
-            border = amber
+            btnOverlayToggle,
+            bg = if (overlayIsOn) withAlpha(accent, 48) else idleBg,
+            textColor = if (overlayIsOn) accent else amber,
+            border = if (overlayIsOn) accent else amber
         )
-        styleModeChip(btnSafe, activeMode == HighlightMode.SHOW_ALL_SAFE, accent, idleBg, idleText, idleBorder)
-        styleModeChip(btnNext, activeMode == HighlightMode.NEXT_MOVE, accent, idleBg, idleText, idleBorder)
-        styleModeChip(btnBestUnblocker, activeMode == HighlightMode.BEST_UNBLOCKER, accent, idleBg, idleText, idleBorder)
-        styleModeChip(btnChain, activeMode == HighlightMode.CHAIN_PREVIEW, accent, idleBg, idleText, idleBorder)
-        styleModeChip(btnFull, activeMode == HighlightMode.FULL_SOLUTION, accent, idleBg, idleText, idleBorder)
-        styleModeChip(btnExitRay, currentSettings.showExitPaths, cyan, idleBg, idleText, idleBorder)
-        styleModeChip(btnAuto, autoScanOn, cyan, idleBg, idleText, idleBorder)
-        styleChip(btnColor, bg = withAlpha(accent, 45), textColor = accent, border = withAlpha(accent, 170))
+
+        // 3. Auto-Scan: ON / OFF (same button toggles!)
+        btnAutoScan.text = if (autoScanOn) "🔄 Auto-Scan: ON" else "🔄 Auto-Scan: OFF"
         styleChip(
-            btnAutoTap,
-            bg = if (autoTapOn) violet else Color.argb(58, 168, 85, 247),
+            btnAutoScan,
+            bg = if (autoScanOn) withAlpha(cyan, 52) else idleBg,
+            textColor = if (autoScanOn) cyan else idleText,
+            border = if (autoScanOn) cyan else idleBorder
+        )
+
+        // 4. Safe Auto-Play: ON / OFF (same button toggles, 0ms instant stop when ON!)
+        btnAutoPlay.text = when {
+            autoTapOn && isHi -> "⏹ Auto-Play: ON (Roko)"
+            autoTapOn -> "⏹ Auto-Play: ON (Stop)"
+            else -> "🤖 Auto-Play: OFF"
+        }
+        styleChip(
+            btnAutoPlay,
+            bg = if (autoTapOn) red else Color.argb(56, 168, 85, 247),
             textColor = if (autoTapOn) Color.WHITE else Color.rgb(216, 180, 254),
-            border = violet
+            border = if (autoTapOn) Color.rgb(254, 202, 202) else violet
         )
+
+        // Bottom row: Color | Exit
+        btnColor.text = "🎨 Color"
+        styleChip(btnColor, bg = withAlpha(accent, 42), textColor = accent, border = withAlpha(accent, 165))
+
+        btnClose.text = if (isHi) "✕ Band" else "✕ Exit"
         styleChip(
             btnClose,
-            bg = Color.argb(55, 239, 68, 68),
+            bg = Color.argb(52, 239, 68, 68),
             textColor = Color.rgb(252, 165, 165),
             border = Color.argb(145, 239, 68, 68)
-        )
-    }
-
-    private fun styleModeChip(
-        view: TextView,
-        selected: Boolean,
-        accent: Int,
-        idleBg: Int,
-        idleText: Int,
-        idleBorder: Int
-    ) {
-        styleChip(
-            view,
-            bg = if (selected) withAlpha(accent, 52) else idleBg,
-            textColor = if (selected) accent else idleText,
-            border = if (selected) accent else idleBorder
         )
     }
 
@@ -534,7 +495,7 @@ class FloatingBubbleView(
         view.setTextColor(textColor)
         view.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(11).toFloat()
+            cornerRadius = dp(12).toFloat()
             setColor(bg)
             setStroke(dp(1), border)
         }

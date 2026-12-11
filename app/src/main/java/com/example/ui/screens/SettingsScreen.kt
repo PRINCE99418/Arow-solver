@@ -270,45 +270,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // Default Mode after Scan
-                SettingsCard(title = copy.setDefaultScanMode) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterChip(
-                            selected = settings.defaultHighlightMode == HighlightMode.SHOW_ALL_SAFE,
-                            onClick = { onDefaultModeChange(HighlightMode.SHOW_ALL_SAFE) },
-                            label = { Text(copy.modeShowAllSafe) },
-                            modifier = Modifier.testTag("mode_safe_chip")
-                        )
-                        FilterChip(
-                            selected = settings.defaultHighlightMode == HighlightMode.NEXT_MOVE,
-                            onClick = { onDefaultModeChange(HighlightMode.NEXT_MOVE) },
-                            label = { Text(copy.modeNextMove) },
-                            modifier = Modifier.testTag("mode_next_chip")
-                        )
-                        FilterChip(
-                            selected = settings.defaultHighlightMode == HighlightMode.BEST_UNBLOCKER,
-                            onClick = { onDefaultModeChange(HighlightMode.BEST_UNBLOCKER) },
-                            label = { Text(copy.modeBestUnblocker) },
-                            modifier = Modifier.testTag("mode_best_chip")
-                        )
-                        FilterChip(
-                            selected = settings.defaultHighlightMode == HighlightMode.CHAIN_PREVIEW,
-                            onClick = { onDefaultModeChange(HighlightMode.CHAIN_PREVIEW) },
-                            label = { Text(copy.modeChainPreview) },
-                            modifier = Modifier.testTag("mode_chain_chip")
-                        )
-                        FilterChip(
-                            selected = settings.defaultHighlightMode == HighlightMode.FULL_SOLUTION,
-                            onClick = { onDefaultModeChange(HighlightMode.FULL_SOLUTION) },
-                            label = { Text(copy.modeFullSolution) },
-                            modifier = Modifier.testTag("mode_full_chip")
-                        )
-                    }
-                }
-
                 // Language Selector
                 SettingsCard(title = copy.setLanguage) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -420,18 +381,6 @@ fun SettingsScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        SettingsToggleRow(
-                            label = copy.setShowExitPaths,
-                            checked = settings.showExitPaths,
-                            testTag = "toggle_exit_paths",
-                            onCheckedChange = onShowExitPathsChange
-                        )
-                        SettingsToggleRow(
-                            label = copy.setShowStepNumbers,
-                            checked = settings.showStepNumbers,
-                            testTag = "toggle_step_numbers",
-                            onCheckedChange = onShowStepNumbersChange
-                        )
                         SettingsToggleRow(
                             label = copy.setShowBlockedOutlines,
                             checked = settings.showBlockedOutlines,

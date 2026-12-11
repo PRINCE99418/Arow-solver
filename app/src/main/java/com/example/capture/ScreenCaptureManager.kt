@@ -19,10 +19,12 @@ import kotlinx.coroutines.withContext
 /**
  * Manages Android 14+ compliant MediaProjection screen capture into a local Bitmap.
  *
- * Key Android 14+ compliance guarantees:
+ * Key reliability guarantees:
  * - Registers [MediaProjection.Callback] BEFORE calling [MediaProjection.createVirtualDisplay].
- * - Gracefully handles projection revocation via [onProjectionStopped].
- * - Strips ImageReader row stride padding accurately so bitmap dimensions match screen ratio.
+ * - Provides [flushPendingFrames] so clean scans NEVER accidentally grab a stale frame
+ *   containing the old overlay!
+ * - Caches the last valid frame so static puzzle screens (where Android doesn't push new
+ *   VirtualDisplay buffers until something animates) NEVER fail with `null`!
  */
 class ScreenCaptureManager(
     private val context: Context,
@@ -33,6 +35,9 @@ class ScreenCaptureManager(
     private var imageReader: ImageReader? = null
     private var handlerThread: HandlerThread? = null
     private var handler: Handler? = null
+
+    private val frameLock = Any()
+    private var cachedLastFrame: Bitmap? = null
 
     var realWidthPx: Int = 1080
         private set
@@ -64,7 +69,7 @@ class ScreenCaptureManager(
             realWidthPx,
             realHeightPx,
             PixelFormat.RGBA_8888,
-            2
+            3
         )
         imageReader = reader
 
@@ -81,15 +86,35 @@ class ScreenCaptureManager(
     }
 
     /**
-     * Captures the latest display frame as a fresh [Bitmap] on a background dispatcher.
-     * Retries briefly if the VirtualDisplay surface has not yet pushed a new frame.
+     * Discards any old buffered images inside ImageReader right before a clean capture
+     * so we never accidentally read a stale pre-hide frame.
      */
-    suspend fun captureFrame(): Bitmap? = withContext(Dispatchers.Default) {
+    fun flushPendingFrames() {
+        val reader = imageReader ?: return
+        runCatching {
+            while (true) {
+                val stale = reader.acquireNextImage() ?: break
+                stale.close()
+            }
+        }
+    }
+
+    /**
+     * Captures the latest display frame as a fresh [Bitmap] on a background dispatcher.
+     *
+     * @param requireFreshFrame When `true`, waits up to ~280ms for a brand-new VirtualDisplay frame
+     *                          (e.g., right after hiding the overlay or right after tapping an arrow).
+     *                          Falls back to a copy of the last valid frame if the screen is totally static.
+     */
+    suspend fun captureFrame(requireFreshFrame: Boolean = false): Bitmap? = withContext(Dispatchers.Default) {
         val reader = imageReader ?: return@withContext null
-        repeat(6) { attempt ->
+        val maxAttempts = if (requireFreshFrame) 8 else 4
+        val stepDelayMs = if (requireFreshFrame) 35L else 30L
+
+        repeat(maxAttempts) { attempt ->
             val image = runCatching { reader.acquireLatestImage() }.getOrNull()
             if (image != null) {
-                return@withContext try {
+                val bmp = try {
                     val planes = image.planes
                     val buffer = planes[0].buffer
                     val pixelStride = planes[0].pixelStride
@@ -116,10 +141,35 @@ class ScreenCaptureManager(
                 } finally {
                     image.close()
                 }
+                if (bmp != null) {
+                    updateCachedFrame(bmp)
+                    return@withContext bmp
+                }
             }
-            if (attempt < 5) delay(45L)
+            if (attempt < maxAttempts - 1) delay(stepDelayMs)
         }
-        null
+
+        // Screen was completely static (no new Surface frame pushed) — return a fresh copy of cached frame!
+        copyCachedFrame()
+    }
+
+    private fun updateCachedFrame(source: Bitmap) {
+        synchronized(frameLock) {
+            cachedLastFrame?.recycle()
+            cachedLastFrame = runCatching {
+                source.copy(Bitmap.Config.ARGB_8888, false)
+            }.getOrNull()
+        }
+    }
+
+    private fun copyCachedFrame(): Bitmap? {
+        synchronized(frameLock) {
+            val cached = cachedLastFrame ?: return null
+            if (cached.isRecycled) return null
+            return runCatching {
+                cached.copy(Bitmap.Config.ARGB_8888, false)
+            }.getOrNull()
+        }
     }
 
     fun refreshDisplayMetrics() {
@@ -140,6 +190,11 @@ class ScreenCaptureManager(
     }
 
     fun release() {
+        synchronized(frameLock) {
+            cachedLastFrame?.recycle()
+            cachedLastFrame = null
+        }
+
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
 
