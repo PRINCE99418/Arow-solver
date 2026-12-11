@@ -311,19 +311,20 @@ fun DebugViewScreen(
                                     for (arrow in detected.board.arrows) {
                                         val visual = detected.visuals[arrow.id] ?: continue
                                         val isFree = arrow.id in freeSet
-                                        val strokeCol = if (isFree) primaryColor else errorColor
+                                        val strokeCol = if (isFree) primaryColor else errorColor.copy(alpha = 0.65f)
 
-                                        val rLeft = visual.boundsInBitmap.left * sx
-                                        val rTop = visual.boundsInBitmap.top * sy
-                                        val rW = visual.boundsInBitmap.width * sx
-                                        val rH = visual.boundsInBitmap.height * sy
-
-                                        drawRect(
-                                            color = strokeCol,
-                                            topLeft = Offset(rLeft, rTop),
-                                            size = Size(rW, rH),
-                                            style = Stroke(width = 2.6f)
-                                        )
+                                        // Trace arrow along its exact detected spine instead of overlapping boxes
+                                        val poly = visual.polylineInBitmap
+                                        if (poly.size >= 2) {
+                                            for (i in 0 until poly.lastIndex) {
+                                                drawLine(
+                                                    color = strokeCol,
+                                                    start = Offset(poly[i].x * sx, poly[i].y * sy),
+                                                    end = Offset(poly[i + 1].x * sx, poly[i + 1].y * sy),
+                                                    strokeWidth = if (isFree) 5f else 2.5f
+                                                )
+                                            }
+                                        }
 
                                         val hx = visual.headCenterInBitmap.x * sx
                                         val hy = visual.headCenterInBitmap.y * sy
@@ -331,28 +332,29 @@ fun DebugViewScreen(
                                         if (showVectors) {
                                             drawCircle(
                                                 color = strokeCol,
-                                                radius = 7f,
+                                                radius = if (isFree) 5.5f else 3.5f,
                                                 center = Offset(hx, hy)
                                             )
                                         }
 
-                                        if (showIds) {
-                                            val label = "A${arrow.id}${arrow.direction.symbol}"
-                                            idBgPaint.color = strokeCol.copy(alpha = 0.88f).toArgb()
+                                        if (showIds && (isFree || detected.board.arrows.size <= 35)) {
+                                            val label = "${arrow.id}${arrow.direction.symbol}"
+                                            idBgPaint.color = strokeCol.copy(alpha = 0.9f).toArgb()
                                             drawContext.canvas.nativeCanvas.drawRoundRect(
-                                                hx - 34f,
-                                                hy - 20f,
-                                                hx + 34f,
-                                                hy + 14f,
-                                                8f,
-                                                8f,
+                                                hx - 24f,
+                                                hy - 15f,
+                                                hx + 24f,
+                                                hy + 11f,
+                                                6f,
+                                                6f,
                                                 idBgPaint
                                             )
+                                            idTextPaint.textSize = 18f
                                             idTextPaint.color = android.graphics.Color.BLACK
                                             drawContext.canvas.nativeCanvas.drawText(
                                                 label,
                                                 hx,
-                                                hy + 6f,
+                                                hy + 4f,
                                                 idTextPaint
                                             )
                                         }

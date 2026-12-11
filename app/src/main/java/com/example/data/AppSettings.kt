@@ -29,7 +29,7 @@ data class AppSettings(
     val glowIntensity: Float = 0.8f,
     val scanIntervalMs: Long = 1200L,
     val showStepNumbers: Boolean = true,
-    val showBlockedOutlines: Boolean = true,
+    val showBlockedOutlines: Boolean = false,
     val darkTheme: Boolean = true,
     val hasCompletedOnboarding: Boolean = false
 )

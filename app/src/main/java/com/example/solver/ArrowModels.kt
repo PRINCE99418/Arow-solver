@@ -58,7 +58,8 @@ sealed class SolveResult {
     data class NoSolution(
         val reason: String,
         val freeNow: Set<Int> = emptySet(),
-        val blockedNow: Set<Int> = emptySet()
+        val blockedNow: Set<Int> = emptySet(),
+        val partialOrder: List<Int> = emptyList()
     ) : SolveResult()
 
     data object EmptyBoard : SolveResult()

@@ -24,11 +24,20 @@ data class DetectedArrowVisual(
     val arrow: Arrow,
     val boundsInBitmap: Rect2D,
     val headCenterInBitmap: Point2D,
+    val tipPointInBitmap: Point2D,
     val polylineInBitmap: List<Point2D>,
     val colorArgb: Int,
-    val confidence: Float
+    val confidence: Float,
+    val pixelCount: Int = 0
 )
 
+/**
+ * Full-fidelity detected board snapshot including:
+ * - Discrete [BoardState] for compatibility & grid debugging
+ * - Pixel-exact blocker graph [blockersById] from lane-centered ray casting
+ * - Exact pixel-ID segmentation mask ([maskWidth], [maskHeight], [compIdMask], [maskCropRectBitmap])
+ *   used by HighlightOverlayView to trace and recolor each safe arrow's exact shape with zero circles/boxes!
+ */
 data class DetectedBoard(
     val board: BoardState,
     val boardRectBitmap: Rect2D,
@@ -37,7 +46,13 @@ data class DetectedBoard(
     val visuals: Map<Int, DetectedArrowVisual>,
     val bitmapWidth: Int,
     val bitmapHeight: Int,
-    val autoDetected: Boolean
+    val autoDetected: Boolean,
+    val blockersById: Map<Int, Set<Int>> = emptyMap(),
+    val maskWidth: Int = 0,
+    val maskHeight: Int = 0,
+    val maskCropRectBitmap: Rect2D = boardRectBitmap,
+    val compIdMask: IntArray = IntArray(0),
+    val estimatedStrokeWidthPx: Float = 5f
 )
 
 sealed class DetectionOutcome {

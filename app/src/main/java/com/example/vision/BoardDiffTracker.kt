@@ -4,13 +4,13 @@ import com.example.solver.Arrow
 import com.example.solver.ArrowSolver
 import com.example.solver.BoardState
 import com.example.solver.SolveResult
+import kotlin.math.abs
 
 /**
  * Compares consecutive detected boards in Auto-Scan mode.
  *
- * When the user taps a free arrow and it disappears, matches surviving arrows back to the
- * previous solved board to advance the highlight smoothly without unnecessary re-solving.
- * If the board diverged (new level, missed detection, zoom shift), requests a full re-solve.
+ * Matches surviving arrows by exact bitmap geometry (tip point, bounds, and direction) so it stays
+ * accurate even on dense 120+ arrow Hard levels, and updates the blocker graph & free set cleanly.
  */
 class BoardDiffTracker(private val solver: ArrowSolver = ArrowSolver()) {
 
@@ -33,52 +33,53 @@ class BoardDiffTracker(private val solver: ArrowSolver = ArrowSolver()) {
         if (previousBoard == null || previousSolution == null) {
             return DiffResult.RequiresFullResolve
         }
-        if (previousBoard.board.rows != newBoard.board.rows ||
-            previousBoard.board.cols != newBoard.board.cols
+
+        val prevArrows = previousBoard.board.arrows
+        val newArrows = newBoard.board.arrows
+        if (newArrows.size > prevArrows.size || newArrows.isEmpty()) {
+            return DiffResult.RequiresFullResolve
+        }
+
+        val usePixelGeometry = previousBoard.blockersById.isNotEmpty() && newBoard.blockersById.isNotEmpty()
+        if (!usePixelGeometry && (previousBoard.board.rows != newBoard.board.rows ||
+                previousBoard.board.cols != newBoard.board.cols)
         ) {
             return DiffResult.RequiresFullResolve
         }
 
-        val prevArrows = previousBoard.board.arrows
-        val newArrows = newBoard.board.arrows
-
-        // If new board has MORE arrows than before, a new level or pan happened.
-        if (newArrows.size > prevArrows.size) {
-            return DiffResult.RequiresFullResolve
-        }
-
-        // Match each new arrow to an identical (or tightly overlapping) previous arrow.
         val matchedPrevToNew = LinkedHashMap<Int, Arrow>()
+        val newToPrevId = HashMap<Int, Int>(newArrows.size * 2)
         val usedPrevIds = HashSet<Int>()
 
         for (candidate in newArrows) {
             val match = prevArrows.firstOrNull { prev ->
-                prev.id !in usedPrevIds && arrowsMatch(prev, candidate)
+                prev.id !in usedPrevIds && arrowsMatch(previousBoard, prev, newBoard, candidate, usePixelGeometry)
             } ?: return DiffResult.RequiresFullResolve
 
             usedPrevIds.add(match.id)
             matchedPrevToNew[match.id] = candidate
+            newToPrevId[candidate.id] = match.id
         }
 
-        // Exact same set of arrows still on screen -> no user tap yet.
         if (usedPrevIds.size == prevArrows.size) {
             return DiffResult.Unchanged
         }
 
         val disappearedIds = prevArrows.map { it.id }.filter { it !in usedPrevIds }
-        // Verify that disappeared arrows were actually valid free removals (or cascade of free moves).
-        var simBoard: BoardState? = previousBoard.board
-        for (removedId in disappearedIds) {
-            val next = simBoard?.let { solver.simulateRemoval(it, removedId) }
-            if (next == null) {
-                return DiffResult.RequiresFullResolve
+
+        if (!usePixelGeometry) {
+            var simBoard: BoardState? = previousBoard.board
+            for (removedId in disappearedIds) {
+                val next = simBoard?.let { solver.simulateRemoval(it, removedId) }
+                if (next == null) return DiffResult.RequiresFullResolve
+                simBoard = next
             }
-            simBoard = next
         }
 
-        // Remap the surviving arrows onto the previous stable IDs so step numbers & tracking stay smooth!
+        // Remap surviving arrows, visuals, pixel mask IDs, and blocker graph onto stable previous IDs.
         val remappedArrows = ArrayList<Arrow>(matchedPrevToNew.size)
         val remappedVisuals = LinkedHashMap<Int, DetectedArrowVisual>(matchedPrevToNew.size)
+        val remappedBlockers = LinkedHashMap<Int, Set<Int>>(matchedPrevToNew.size)
 
         for ((prevId, newArrow) in matchedPrevToNew) {
             val stableArrow = newArrow.copy(id = prevId)
@@ -87,6 +88,22 @@ class BoardDiffTracker(private val solver: ArrowSolver = ArrowSolver()) {
             if (newVisual != null) {
                 remappedVisuals[prevId] = newVisual.copy(arrow = stableArrow)
             }
+            if (usePixelGeometry) {
+                val mappedBlockers = newBoard.blockersById[newArrow.id]
+                    .orEmpty()
+                    .mapNotNull { newToPrevId[it] }
+                    .toSet()
+                remappedBlockers[prevId] = mappedBlockers
+            }
+        }
+
+        val remappedMask = if (newBoard.compIdMask.isNotEmpty()) {
+            IntArray(newBoard.compIdMask.size) { idx ->
+                val rawId = newBoard.compIdMask[idx]
+                if (rawId > 0) newToPrevId[rawId] ?: 0 else 0
+            }
+        } else {
+            newBoard.compIdMask
         }
 
         val survivingBoardState = BoardState(
@@ -96,15 +113,19 @@ class BoardDiffTracker(private val solver: ArrowSolver = ArrowSolver()) {
         )
         val updatedDetectedBoard = newBoard.copy(
             board = survivingBoardState,
-            visuals = remappedVisuals
+            visuals = remappedVisuals,
+            blockersById = remappedBlockers,
+            compIdMask = remappedMask
         )
 
         val remainingOrdered = previousSolution.orderedArrowIds.filter { it in matchedPrevToNew }
-        val freeNow = solver.computeFreeArrows(survivingBoardState).map { it.id }.toSet()
+        val freeNow = if (usePixelGeometry) {
+            remappedArrows.filter { remappedBlockers[it.id].isNullOrEmpty() }.map { it.id }.toSet()
+        } else {
+            solver.computeFreeArrows(survivingBoardState).map { it.id }.toSet()
+        }
         val blockedNow = remappedArrows.map { it.id }.toSet() - freeNow
 
-        // Ensure the next scheduled arrow in our cached sequence is indeed free right now;
-        // otherwise fall back to full re-solve.
         val nextScheduled = remainingOrdered.firstOrNull()
         if (nextScheduled != null && nextScheduled !in freeNow) {
             return DiffResult.RequiresFullResolve
@@ -121,11 +142,26 @@ class BoardDiffTracker(private val solver: ArrowSolver = ArrowSolver()) {
         )
     }
 
-    private fun arrowsMatch(a: Arrow, b: Arrow): Boolean {
-        if (a.direction != b.direction) return false
-        if (a.head != b.head) return false
-        val setA = a.cells.toSet()
-        val setB = b.cells.toSet()
+    private fun arrowsMatch(
+        prevBoard: DetectedBoard,
+        prev: Arrow,
+        newBoard: DetectedBoard,
+        cand: Arrow,
+        usePixelGeometry: Boolean
+    ): Boolean {
+        if (prev.direction != cand.direction) return false
+        if (usePixelGeometry) {
+            val vA = prevBoard.visuals[prev.id] ?: return false
+            val vB = newBoard.visuals[cand.id] ?: return false
+            val tol = (prevBoard.estimatedStrokeWidthPx * 2.5f).coerceAtLeast(14f)
+            return abs(vA.headCenterInBitmap.x - vB.headCenterInBitmap.x) <= tol &&
+                abs(vA.headCenterInBitmap.y - vB.headCenterInBitmap.y) <= tol &&
+                abs(vA.boundsInBitmap.centerX - vB.boundsInBitmap.centerX) <= tol &&
+                abs(vA.boundsInBitmap.centerY - vB.boundsInBitmap.centerY) <= tol
+        }
+        if (prev.head != cand.head) return false
+        val setA = prev.cells.toSet()
+        val setB = cand.cells.toSet()
         val intersection = setA.intersect(setB).size
         val union = setA.union(setB).size
         return union > 0 && intersection.toFloat() / union.toFloat() >= 0.7f

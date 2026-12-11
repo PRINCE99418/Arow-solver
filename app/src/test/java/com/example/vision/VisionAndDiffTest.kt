@@ -81,6 +81,7 @@ class VisionAndDiffTest {
                 arrow = a,
                 boundsInBitmap = Rect2D(0f, 0f, 50f, 50f),
                 headCenterInBitmap = Point2D(25f, 25f),
+                tipPointInBitmap = Point2D(25f, 25f),
                 polylineInBitmap = listOf(Point2D(25f, 25f)),
                 colorArgb = 0xFF10E88A.toInt(),
                 confidence = 0.95f

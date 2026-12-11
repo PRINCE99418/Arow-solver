@@ -359,7 +359,15 @@ class GuideForegroundService : Service() {
                     }
 
                     val solved = withContext(Dispatchers.Default) {
-                        app.arrowSolver.solve(detectedBoard.board)
+                        if (detectedBoard.blockersById.isNotEmpty()) {
+                            app.arrowSolver.solveFromBlockerGraph(
+                                arrowIds = detectedBoard.board.arrows.map { it.id },
+                                blockersById = detectedBoard.blockersById,
+                                weightById = detectedBoard.visuals.mapValues { it.value.pixelCount }
+                            )
+                        } else {
+                            app.arrowSolver.solve(detectedBoard.board)
+                        }
                     }
 
                     if (applyDefaultMode) {
@@ -385,7 +393,7 @@ class GuideForegroundService : Service() {
                                 statusMessage = solved.reason,
                                 durationMs = durationMs
                             )
-                            if (!isAutoScan) {
+                            if (!isAutoScan && solved.freeNow.isEmpty()) {
                                 showToast(
                                     hinglish = "Detection galat lag rahi hai, Calibration kholo.",
                                     english = "Detection may be wrong, open Calibration."

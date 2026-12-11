@@ -150,14 +150,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val duration = System.currentTimeMillis() - start
                 when (outcome) {
                     is DetectionOutcome.Found -> {
+                        val det = outcome.detectedBoard
                         val solved = withContext(Dispatchers.Default) {
-                            app.arrowSolver.solve(outcome.detectedBoard.board)
+                            if (det.blockersById.isNotEmpty()) {
+                                app.arrowSolver.solveFromBlockerGraph(
+                                    arrowIds = det.board.arrows.map { it.id },
+                                    blockersById = det.blockersById,
+                                    weightById = det.visuals.mapValues { it.value.pixelCount }
+                                )
+                            } else {
+                                app.arrowSolver.solve(det.board)
+                            }
                         }
                         runtimeStore.updateCaptureResult(
                             bitmap = lastBmp,
-                            detectedBoard = outcome.detectedBoard,
+                            detectedBoard = det,
                             solveResult = solved,
-                            statusMessage = "Recalibrated (${outcome.detectedBoard.board.arrows.size} arrows)",
+                            statusMessage = "Recalibrated (${det.board.arrows.size} arrows)",
                             durationMs = duration
                         )
                     }

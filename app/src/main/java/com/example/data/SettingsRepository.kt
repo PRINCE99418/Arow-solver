@@ -52,7 +52,7 @@ class SettingsRepository(private val context: Context) {
             glowIntensity = (prefs[Keys.GLOW_INTENSITY] ?: 0.8f).coerceIn(0.2f, 1.0f),
             scanIntervalMs = (prefs[Keys.SCAN_INTERVAL_MS] ?: 1200L).coerceIn(1000L, 1500L),
             showStepNumbers = prefs[Keys.SHOW_STEP_NUMBERS] ?: true,
-            showBlockedOutlines = prefs[Keys.SHOW_BLOCKED_OUTLINES] ?: true,
+            showBlockedOutlines = prefs[Keys.SHOW_BLOCKED_OUTLINES] ?: false,
             darkTheme = prefs[Keys.DARK_THEME] ?: true,
             hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false
         )

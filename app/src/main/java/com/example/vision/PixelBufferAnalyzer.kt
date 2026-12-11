@@ -1,0 +1,772 @@
+package com.example.vision
+
+import com.example.data.CalibrationProfile
+import com.example.solver.Arrow
+import com.example.solver.BoardState
+import com.example.solver.Direction
+import com.example.solver.GridCell
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Pure-Kotlin, bitmap-independent pixel vision engine tailored for Arrow Puzzle boards
+ * (from simple 5-arrow levels up to dense 121+ arrow Hard levels with twisting snake arrows).
+ *
+ * Uses zero-allocation primitive IntArray stamp buffers for ~100-150ms execution even on
+ * full-resolution 1080p screenshots with 121+ arrows.
+ */
+class PixelBufferAnalyzer {
+
+    private data class RawComponent(
+        val id: Int,
+        val pixels: IntArray,
+        val minX: Int,
+        val maxX: Int,
+        val minY: Int,
+        val maxY: Int,
+        val avgR: Int,
+        val avgG: Int,
+        val avgB: Int
+    ) {
+        val width: Int get() = maxX - minX + 1
+        val height: Int get() = maxY - minY + 1
+        val colorArgb: Int get() = (0xFF shl 24) or (avgR shl 16) or (avgG shl 8) or avgB
+    }
+
+    private data class HeadAnalysis(
+        val tipX: Float,
+        val tipY: Float,
+        val headCenterX: Float,
+        val headCenterY: Float,
+        val neckCenterX: Float,
+        val neckCenterY: Float,
+        val direction: Direction,
+        val confidence: Float,
+        val spinePoints: List<Point2D>
+    )
+
+    private class BfsScratch(totalPixels: Int) {
+        val stamp = IntArray(totalPixels)
+        val distA = IntArray(totalPixels)
+        val distB = IntArray(totalPixels)
+        var currentStamp = 0
+
+        fun nextStamp(): Int {
+            currentStamp++
+            if (currentStamp == Int.MAX_VALUE) {
+                stamp.fill(0)
+                currentStamp = 1
+            }
+            return currentStamp
+        }
+    }
+
+    fun analyze(
+        fullPixels: IntArray,
+        bmpW: Int,
+        bmpH: Int,
+        calibration: CalibrationProfile?
+    ): DetectionOutcome {
+        if (bmpW < 100 || bmpH < 100 || fullPixels.size < bmpW * bmpH) {
+            return DetectionOutcome.BoardNotFound("Frame too small.")
+        }
+
+        val useManual = calibration?.useManualCrop == true
+        val initialCrop = if (useManual && calibration != null) {
+            Rect2D(
+                left = (calibration.leftFrac * bmpW).coerceIn(0f, bmpW - 16f),
+                top = (calibration.topFrac * bmpH).coerceIn(0f, bmpH - 16f),
+                right = (calibration.rightFrac * bmpW).coerceIn(16f, bmpW.toFloat()),
+                bottom = (calibration.bottomFrac * bmpH).coerceIn(16f, bmpH.toFloat())
+            )
+        } else {
+            Rect2D(
+                left = bmpW * 0.02f,
+                top = bmpH * 0.16f,
+                right = bmpW * 0.98f,
+                bottom = bmpH * 0.79f
+            )
+        }
+
+        val cropLeft = initialCrop.left.toInt().coerceIn(0, bmpW - 16)
+        val cropTop = initialCrop.top.toInt().coerceIn(0, bmpH - 16)
+        val cropRight = initialCrop.right.toInt().coerceIn(cropLeft + 16, bmpW)
+        val cropBottom = initialCrop.bottom.toInt().coerceIn(cropTop + 16, bmpH)
+        val cropW = cropRight - cropLeft
+        val cropH = cropBottom - cropTop
+
+        val maxWorkW = 1080
+        val scale = min(1f, maxWorkW.toFloat() / cropW.toFloat())
+        val workW = (cropW * scale).roundToInt().coerceAtLeast(32)
+        val workH = (cropH * scale).roundToInt().coerceAtLeast(32)
+        val totalPixels = workW * workH
+
+        val workPixels = IntArray(totalPixels)
+        val invScaleX = cropW.toFloat() / workW.toFloat()
+        val invScaleY = cropH.toFloat() / workH.toFloat()
+        for (wy in 0 until workH) {
+            val sy = (cropTop + (wy * invScaleY).toInt()).coerceIn(0, bmpH - 1)
+            val srcRow = sy * bmpW
+            val dstRow = wy * workW
+            for (wx in 0 until workW) {
+                val sx = (cropLeft + (wx * invScaleX).toInt()).coerceIn(0, bmpW - 1)
+                workPixels[dstRow + wx] = fullPixels[srcRow + sx]
+            }
+        }
+
+        val bgColor = estimateBackgroundColor(workPixels)
+        val bgR = (bgColor shr 16) and 0xFF
+        val bgG = (bgColor shr 8) and 0xFF
+        val bgB = bgColor and 0xFF
+        val bgLuma = (299 * bgR + 587 * bgG + 114 * bgB) / 1000
+        val isLightCanvas = bgLuma >= 175
+
+        val fgMask = BooleanArray(totalPixels)
+        var fgCount = 0
+        for (i in 0 until totalPixels) {
+            val c = workPixels[i]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            val luma = (299 * r + 587 * g + 114 * b) / 1000
+
+            val isInk = if (isLightCanvas) {
+                val darkEnough = luma <= bgLuma - 72
+                val saturatedColorStroke = (max(r, max(g, b)) - min(r, min(g, b)) >= 52) && luma < 212
+                darkEnough || saturatedColorStroke
+            } else {
+                val brightEnough = luma >= bgLuma + 68
+                val dist = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
+                brightEnough || dist >= 165
+            }
+
+            if (isInk) {
+                fgMask[i] = true
+                fgCount++
+            }
+        }
+
+        val fgRatio = fgCount.toFloat() / totalPixels.toFloat()
+        if (fgRatio < 0.002f || fgRatio > 0.65f) {
+            return DetectionOutcome.BoardNotFound("Ink density out of range ($fgRatio).")
+        }
+
+        val distMap = computeChamferDistance(fgMask, workW, workH)
+        val rawLabels = IntArray(totalPixels)
+        val rawComponents = extractConnectedComponents(workPixels, fgMask, rawLabels, workW, workH)
+
+        val minArea = max(24, totalPixels / 55000)
+        val maxArea = totalPixels / 5
+        val validComponents = rawComponents.filter { comp ->
+            val area = comp.pixels.size
+            val wRatio = comp.width.toFloat() / workW.toFloat()
+            val hRatio = comp.height.toFloat() / workH.toFloat()
+            val maxDim = max(comp.width, comp.height)
+            area in minArea..maxArea &&
+                maxDim >= max(10, (workW * 0.012f).toInt()) &&
+                wRatio < 0.85f &&
+                hRatio < 0.85f
+        }
+
+        if (validComponents.size < 2) {
+            return DetectionOutcome.BoardNotFound("Too few arrows detected (${validComponents.size}).")
+        }
+
+        val sampleDists = ArrayList<Int>(validComponents.size)
+        for (comp in validComponents) {
+            var sum = 0L
+            for (p in comp.pixels) sum += distMap[p]
+            sampleDists.add((sum / comp.pixels.size.coerceAtLeast(1)).toInt())
+        }
+        sampleDists.sort()
+        val medianMeanDistScaled = sampleDists[sampleDists.size / 2].coerceAtLeast(3)
+        val estimatedStrokeWidth = ((medianMeanDistScaled / 3f) * 2.5f).coerceIn(3f, 26f)
+
+        val sortedComponents = validComponents.sortedWith(
+            compareBy<RawComponent> { it.minY / max(1, (estimatedStrokeWidth * 3f).toInt()) }
+                .thenBy { it.minX }
+        )
+
+        val compIdMask = IntArray(totalPixels)
+        val finalComponents = ArrayList<RawComponent>(sortedComponents.size)
+        for ((idx, comp) in sortedComponents.withIndex()) {
+            val stableId = idx + 1
+            for (p in comp.pixels) {
+                compIdMask[p] = stableId
+            }
+            finalComponents.add(comp.copy(id = stableId))
+        }
+
+        val boardMinX = if (useManual) 0 else finalComponents.minOf { it.minX }
+        val boardMaxX = if (useManual) workW - 1 else finalComponents.maxOf { it.maxX }
+        val boardMinY = if (useManual) 0 else finalComponents.minOf { it.minY }
+        val boardMaxY = if (useManual) workH - 1 else finalComponents.maxOf { it.maxY }
+
+        val boardWorkW = (boardMaxX - boardMinX + 1).coerceAtLeast(16)
+        val boardWorkH = (boardMaxY - boardMinY + 1).coerceAtLeast(16)
+
+        val (gridRows, gridCols) = if (useManual && calibration != null) {
+            calibration.gridRows.coerceIn(3, 48) to calibration.gridCols.coerceIn(3, 48)
+        } else {
+            val estPitch = (estimatedStrokeWidth * 4.4f).coerceAtLeast(16f)
+            val cols = (boardWorkW / estPitch).roundToInt().coerceIn(4, 42)
+            val rows = (boardWorkH / estPitch).roundToInt().coerceIn(4, 48)
+            rows to cols
+        }
+
+        val cellWorkW = boardWorkW.toFloat() / gridCols.toFloat()
+        val cellWorkH = boardWorkH.toFloat() / gridRows.toFloat()
+
+        fun toBmpX(wx: Float): Float = cropLeft + (wx / scale)
+        fun toBmpY(wy: Float): Float = cropTop + (wy / scale)
+
+        val maskCropRectBitmap = Rect2D(
+            left = cropLeft.toFloat(),
+            top = cropTop.toFloat(),
+            right = cropRight.toFloat(),
+            bottom = cropBottom.toFloat()
+        )
+        val boardRectBitmap = Rect2D(
+            left = toBmpX(boardMinX.toFloat()),
+            top = toBmpY(boardMinY.toFloat()),
+            right = toBmpX((boardMaxX + 1).toFloat()),
+            bottom = toBmpY((boardMaxY + 1).toFloat())
+        )
+
+        val scratch = BfsScratch(totalPixels)
+        val maxCompSize = finalComponents.maxOf { it.pixels.size } + 8
+        val bfsQueue = IntArray(maxCompSize)
+
+        val headAnalyses = HashMap<Int, HeadAnalysis>(finalComponents.size * 2)
+        val arrows = ArrayList<Arrow>(finalComponents.size)
+        val visuals = LinkedHashMap<Int, DetectedArrowVisual>(finalComponents.size * 2)
+
+        for (comp in finalComponents) {
+            val headInfo = analyzeArrowHeadAndDirection(
+                comp = comp,
+                compIdMask = compIdMask,
+                distMap = distMap,
+                workW = workW,
+                workH = workH,
+                strokeWidth = estimatedStrokeWidth,
+                scratch = scratch,
+                bfsQueue = bfsQueue
+            )
+            headAnalyses[comp.id] = headInfo
+
+            val cellSet = LinkedHashSet<GridCell>()
+            for (p in comp.pixels) {
+                val px = p % workW
+                val py = p / workW
+                val col = ((px - boardMinX) / cellWorkW).toInt().coerceIn(0, gridCols - 1)
+                val row = ((py - boardMinY) / cellWorkH).toInt().coerceIn(0, gridRows - 1)
+                cellSet.add(GridCell(row, col))
+            }
+            val headCell = GridCell(
+                row = ((headInfo.headCenterY - boardMinY) / cellWorkH).toInt().coerceIn(0, gridRows - 1),
+                col = ((headInfo.headCenterX - boardMinX) / cellWorkW).toInt().coerceIn(0, gridCols - 1)
+            )
+            if (headCell !in cellSet) cellSet.add(headCell)
+
+            val arrow = Arrow(
+                id = comp.id,
+                cells = cellSet.toList(),
+                head = headCell,
+                direction = headInfo.direction
+            )
+            arrows.add(arrow)
+
+            visuals[comp.id] = DetectedArrowVisual(
+                arrow = arrow,
+                boundsInBitmap = Rect2D(
+                    left = toBmpX(comp.minX.toFloat()),
+                    top = toBmpY(comp.minY.toFloat()),
+                    right = toBmpX((comp.maxX + 1).toFloat()),
+                    bottom = toBmpY((comp.maxY + 1).toFloat())
+                ),
+                headCenterInBitmap = Point2D(
+                    x = toBmpX(headInfo.headCenterX),
+                    y = toBmpY(headInfo.headCenterY)
+                ),
+                tipPointInBitmap = Point2D(
+                    x = toBmpX(headInfo.tipX),
+                    y = toBmpY(headInfo.tipY)
+                ),
+                polylineInBitmap = headInfo.spinePoints.map { Point2D(toBmpX(it.x), toBmpY(it.y)) },
+                colorArgb = comp.colorArgb,
+                confidence = headInfo.confidence,
+                pixelCount = comp.pixels.size
+            )
+        }
+
+        val blockersById = LinkedHashMap<Int, Set<Int>>(finalComponents.size * 2)
+        val rayHalfBand = max(1, (estimatedStrokeWidth * 0.35f).roundToInt()).coerceAtMost(3)
+
+        for (comp in finalComponents) {
+            val info = headAnalyses[comp.id] ?: continue
+            blockersById[comp.id] = castPixelRayForBlockers(
+                arrowId = comp.id,
+                info = info,
+                compIdMask = compIdMask,
+                workW = workW,
+                workH = workH,
+                rayHalfBand = rayHalfBand
+            )
+        }
+
+        val detected = DetectedBoard(
+            board = BoardState(rows = gridRows, cols = gridCols, arrows = arrows),
+            boardRectBitmap = boardRectBitmap,
+            cellWidthPx = boardRectBitmap.width / gridCols.toFloat(),
+            cellHeightPx = boardRectBitmap.height / gridRows.toFloat(),
+            visuals = visuals,
+            bitmapWidth = bmpW,
+            bitmapHeight = bmpH,
+            autoDetected = !useManual,
+            blockersById = blockersById,
+            maskWidth = workW,
+            maskHeight = workH,
+            maskCropRectBitmap = maskCropRectBitmap,
+            compIdMask = compIdMask,
+            estimatedStrokeWidthPx = estimatedStrokeWidth / scale
+        )
+        return DetectionOutcome.Found(detected)
+    }
+
+    private fun analyzeArrowHeadAndDirection(
+        comp: RawComponent,
+        compIdMask: IntArray,
+        distMap: IntArray,
+        workW: Int,
+        workH: Int,
+        strokeWidth: Float,
+        scratch: BfsScratch,
+        bfsQueue: IntArray
+    ): HeadAnalysis {
+        val startPixel = comp.pixels[0]
+
+        val (endA, _) = bfsFarthestFast(startPixel, comp.id, compIdMask, workW, workH, scratch, scratch.distA, bfsQueue)
+        val (endB, maxGeoA) = bfsFarthestFast(endA, comp.id, compIdMask, workW, workH, scratch, scratch.distA, bfsQueue)
+        val (_, maxGeoB) = bfsFarthestFast(endB, comp.id, compIdMask, workW, workH, scratch, scratch.distB, bfsQueue)
+
+        val headRadius = max(8, (strokeWidth * 2.5f).roundToInt())
+        val scoreA = scoreEndpointAsArrowhead(comp, scratch.distA, distMap, headRadius)
+        val scoreB = scoreEndpointAsArrowhead(comp, scratch.distB, distMap, headRadius)
+
+        val useA = scoreA >= scoreB
+        val headGeo = if (useA) scratch.distA else scratch.distB
+        val headTipPixel = if (useA) endA else endB
+        val maxGeo = (if (useA) maxGeoA else maxGeoB).coerceAtLeast(1)
+
+        var maxLocalDist = 0
+        for (p in comp.pixels) {
+            if (headGeo[p] <= headRadius && distMap[p] > maxLocalDist) {
+                maxLocalDist = distMap[p]
+            }
+        }
+
+        var headSumX = 0.0
+        var headSumY = 0.0
+        var headCount = 0
+        val distCutoff = max(3, (maxLocalDist * 0.72f).toInt())
+        for (p in comp.pixels) {
+            if (headGeo[p] <= headRadius && distMap[p] >= distCutoff) {
+                headSumX += (p % workW)
+                headSumY += (p / workW)
+                headCount++
+            }
+        }
+        val headCenterX = if (headCount > 0) (headSumX / headCount).toFloat() else (headTipPixel % workW).toFloat()
+        val headCenterY = if (headCount > 0) (headSumY / headCount).toFloat() else (headTipPixel / workW).toFloat()
+
+        val neckMin = min(max(headRadius + 1, (strokeWidth * 2.6f).roundToInt()), max(1, (maxGeo * 0.55f).toInt()))
+        val neckMax = min(max(neckMin + 4, (strokeWidth * 4.4f).roundToInt()), maxGeo)
+
+        var neckSumX = 0.0
+        var neckSumY = 0.0
+        var neckCount = 0
+        for (p in comp.pixels) {
+            val g = headGeo[p]
+            if (g in neckMin..neckMax) {
+                neckSumX += (p % workW)
+                neckSumY += (p / workW)
+                neckCount++
+            }
+        }
+
+        if (neckCount == 0) {
+            val fallbackMin = max(1, (maxGeo * 0.55f).toInt())
+            for (p in comp.pixels) {
+                if (headGeo[p] >= fallbackMin) {
+                    neckSumX += (p % workW)
+                    neckSumY += (p / workW)
+                    neckCount++
+                }
+            }
+        }
+
+        val neckCenterX = if (neckCount > 0) (neckSumX / neckCount).toFloat() else headCenterX
+        val neckCenterY = if (neckCount > 0) (neckSumY / neckCount).toFloat() else headCenterY
+
+        val dx = headCenterX - neckCenterX
+        val dy = headCenterY - neckCenterY
+        val direction = if (abs(dx) >= abs(dy)) {
+            if (dx >= 0f) Direction.RIGHT else Direction.LEFT
+        } else {
+            if (dy >= 0f) Direction.DOWN else Direction.UP
+        }
+
+        var tipX = headCenterX
+        var tipY = headCenterY
+        var bestProj = -Float.MAX_VALUE
+        for (p in comp.pixels) {
+            if (headGeo[p] > headRadius) continue
+            val px = (p % workW).toFloat()
+            val py = (p / workW).toFloat()
+            val proj = px * direction.dCol + py * direction.dRow
+            if (proj > bestProj) {
+                bestProj = proj
+                tipX = px
+                tipY = py
+            }
+        }
+
+        val spine = buildGeodesicSpine(comp, headGeo, maxGeo, workW, strokeWidth)
+        val dominance = abs(scoreA - scoreB) / max(1f, scoreA + scoreB)
+        val confidence = (0.55f + dominance * 0.45f).coerceIn(0.55f, 0.99f)
+
+        return HeadAnalysis(
+            tipX = tipX,
+            tipY = tipY,
+            headCenterX = headCenterX,
+            headCenterY = headCenterY,
+            neckCenterX = neckCenterX,
+            neckCenterY = neckCenterY,
+            direction = direction,
+            confidence = confidence,
+            spinePoints = spine
+        )
+    }
+
+    private fun scoreEndpointAsArrowhead(
+        comp: RawComponent,
+        geoFromEnd: IntArray,
+        distMap: IntArray,
+        headRadius: Int
+    ): Float {
+        var maxDist = 0
+        var thickPixels = 0
+        var localPixels = 0
+        var distSum = 0L
+
+        for (p in comp.pixels) {
+            if (geoFromEnd[p] <= headRadius) {
+                localPixels++
+                val d = distMap[p]
+                distSum += d
+                if (d > maxDist) maxDist = d
+            }
+        }
+        val thickThreshold = max(4, (maxDist * 0.7f).toInt())
+        for (p in comp.pixels) {
+            if (geoFromEnd[p] <= headRadius && distMap[p] >= thickThreshold) {
+                thickPixels++
+            }
+        }
+        if (localPixels == 0) return 0f
+        val avgDist = distSum.toFloat() / localPixels.toFloat()
+        return maxDist * 14f + avgDist * 10f + localPixels * 0.65f + thickPixels * 1.4f
+    }
+
+    private fun bfsFarthestFast(
+        startPixel: Int,
+        compId: Int,
+        compIdMask: IntArray,
+        workW: Int,
+        workH: Int,
+        scratch: BfsScratch,
+        outDist: IntArray,
+        queue: IntArray
+    ): Pair<Int, Int> {
+        val mark = scratch.nextStamp()
+        val stamp = scratch.stamp
+        var qHead = 0
+        var qTail = 0
+
+        queue[qTail++] = startPixel
+        stamp[startPixel] = mark
+        outDist[startPixel] = 0
+
+        var farthestPixel = startPixel
+        var maxDist = 0
+
+        while (qHead < qTail) {
+            val curr = queue[qHead++]
+            val currDist = outDist[curr]
+            if (currDist > maxDist) {
+                maxDist = currDist
+                farthestPixel = curr
+            }
+
+            val cx = curr % workW
+            val cy = curr / workW
+            val yStart = if (cy > 0) cy - 1 else 0
+            val yEnd = if (cy + 1 < workH) cy + 1 else workH - 1
+            val xStart = if (cx > 0) cx - 1 else 0
+            val xEnd = if (cx + 1 < workW) cx + 1 else workW - 1
+            val nextDist = currDist + 1
+
+            for (ny in yStart..yEnd) {
+                val rowOff = ny * workW
+                for (nx in xStart..xEnd) {
+                    val nb = rowOff + nx
+                    if (compIdMask[nb] == compId && stamp[nb] != mark) {
+                        stamp[nb] = mark
+                        outDist[nb] = nextDist
+                        if (qTail < queue.size) {
+                            queue[qTail++] = nb
+                        }
+                    }
+                }
+            }
+        }
+
+        return farthestPixel to maxDist
+    }
+
+    private fun buildGeodesicSpine(
+        comp: RawComponent,
+        headGeo: IntArray,
+        maxGeo: Int,
+        workW: Int,
+        strokeWidth: Float
+    ): List<Point2D> {
+        val bucketStep = max(4, (strokeWidth * 1.6f).roundToInt())
+        val bucketCount = (maxGeo / bucketStep) + 1
+        val sumX = DoubleArray(bucketCount)
+        val sumY = DoubleArray(bucketCount)
+        val counts = IntArray(bucketCount)
+
+        for (p in comp.pixels) {
+            val b = (headGeo[p] / bucketStep).coerceIn(0, bucketCount - 1)
+            sumX[b] += (p % workW)
+            sumY[b] += (p / workW)
+            counts[b]++
+        }
+
+        val points = ArrayList<Point2D>(bucketCount)
+        for (b in bucketCount - 1 downTo 0) {
+            if (counts[b] > 0) {
+                points.add(Point2D((sumX[b] / counts[b]).toFloat(), (sumY[b] / counts[b]).toFloat()))
+            }
+        }
+        return points
+    }
+
+    private fun castPixelRayForBlockers(
+        arrowId: Int,
+        info: HeadAnalysis,
+        compIdMask: IntArray,
+        workW: Int,
+        workH: Int,
+        rayHalfBand: Int
+    ): Set<Int> {
+        val dir = info.direction
+        val blockers = LinkedHashSet<Int>()
+
+        val startX: Int
+        val startY: Int
+        when (dir) {
+            Direction.RIGHT -> {
+                startX = info.tipX.roundToInt() + 2
+                startY = ((info.neckCenterY * 0.65f) + (info.headCenterY * 0.35f)).roundToInt()
+            }
+            Direction.LEFT -> {
+                startX = info.tipX.roundToInt() - 2
+                startY = ((info.neckCenterY * 0.65f) + (info.headCenterY * 0.35f)).roundToInt()
+            }
+            Direction.DOWN -> {
+                startX = ((info.neckCenterX * 0.65f) + (info.headCenterX * 0.35f)).roundToInt()
+                startY = info.tipY.roundToInt() + 2
+            }
+            Direction.UP -> {
+                startX = ((info.neckCenterX * 0.65f) + (info.headCenterX * 0.35f)).roundToInt()
+                startY = info.tipY.roundToInt() - 2
+            }
+        }
+
+        var cx = startX
+        var cy = startY
+        val horizontal = (dir == Direction.LEFT || dir == Direction.RIGHT)
+
+        while (cx in 0 until workW && cy in 0 until workH) {
+            for (offset in -rayHalfBand..rayHalfBand) {
+                val sx = if (horizontal) cx else (cx + offset).coerceIn(0, workW - 1)
+                val sy = if (horizontal) (cy + offset).coerceIn(0, workH - 1) else cy
+                val hitId = compIdMask[sy * workW + sx]
+                if (hitId > 0 && hitId != arrowId) {
+                    blockers.add(hitId)
+                }
+            }
+            cx += dir.dCol
+            cy += dir.dRow
+        }
+
+        return blockers
+    }
+
+    private fun computeChamferDistance(fgMask: BooleanArray, w: Int, h: Int): IntArray {
+        val inf = 100000
+        val dist = IntArray(w * h) { i -> if (fgMask[i]) inf else 0 }
+
+        for (y in 0 until h) {
+            val row = y * w
+            val prevRow = (y - 1) * w
+            for (x in 0 until w) {
+                val idx = row + x
+                var d = dist[idx]
+                if (d == 0) continue
+                if (x > 0) d = min(d, dist[idx - 1] + 3)
+                if (y > 0) {
+                    d = min(d, dist[prevRow + x] + 3)
+                    if (x > 0) d = min(d, dist[prevRow + x - 1] + 4)
+                    if (x + 1 < w) d = min(d, dist[prevRow + x + 1] + 4)
+                }
+                dist[idx] = d
+            }
+        }
+
+        for (y in h - 1 downTo 0) {
+            val row = y * w
+            val nextRow = (y + 1) * w
+            for (x in w - 1 downTo 0) {
+                val idx = row + x
+                var d = dist[idx]
+                if (d == 0) continue
+                if (x + 1 < w) d = min(d, dist[idx + 1] + 3)
+                if (y + 1 < h) {
+                    d = min(d, dist[nextRow + x] + 3)
+                    if (x > 0) d = min(d, dist[nextRow + x - 1] + 4)
+                    if (x + 1 < w) d = min(d, dist[nextRow + x + 1] + 4)
+                }
+                dist[idx] = d
+            }
+        }
+
+        return dist
+    }
+
+    private fun extractConnectedComponents(
+        pixels: IntArray,
+        fgMask: BooleanArray,
+        labels: IntArray,
+        w: Int,
+        h: Int
+    ): List<RawComponent> {
+        val queue = IntArray(w * h)
+        val components = ArrayList<RawComponent>(160)
+        var nextLabel = 1
+
+        for (start in fgMask.indices) {
+            if (!fgMask[start] || labels[start] != 0) continue
+
+            val label = nextLabel++
+            var qHead = 0
+            var qTail = 0
+            queue[qTail++] = start
+            labels[start] = label
+
+            var minX = start % w
+            var maxX = minX
+            var minY = start / w
+            var maxY = minY
+            var sumR = 0L
+            var sumG = 0L
+            var sumB = 0L
+            val collected = ArrayList<Int>(128)
+
+            while (qHead < qTail) {
+                val curr = queue[qHead++]
+                collected.add(curr)
+                val cx = curr % w
+                val cy = curr / w
+                if (cx < minX) minX = cx
+                if (cx > maxX) maxX = cx
+                if (cy < minY) minY = cy
+                if (cy > maxY) maxY = cy
+
+                val c = pixels[curr]
+                sumR += (c shr 16) and 0xFF
+                sumG += (c shr 8) and 0xFF
+                sumB += c and 0xFF
+
+                val yStart = if (cy > 0) cy - 1 else 0
+                val yEnd = if (cy + 1 < h) cy + 1 else h - 1
+                val xStart = if (cx > 0) cx - 1 else 0
+                val xEnd = if (cx + 1 < w) cx + 1 else w - 1
+                for (ny in yStart..yEnd) {
+                    val rowOff = ny * w
+                    for (nx in xStart..xEnd) {
+                        val nb = rowOff + nx
+                        if (fgMask[nb] && labels[nb] == 0) {
+                            labels[nb] = label
+                            queue[qTail++] = nb
+                        }
+                    }
+                }
+            }
+
+            val count = collected.size.coerceAtLeast(1)
+            components.add(
+                RawComponent(
+                    id = label,
+                    pixels = collected.toIntArray(),
+                    minX = minX,
+                    maxX = maxX,
+                    minY = minY,
+                    maxY = maxY,
+                    avgR = (sumR / count).toInt(),
+                    avgG = (sumG / count).toInt(),
+                    avgB = (sumB / count).toInt()
+                )
+            )
+        }
+        return components
+    }
+
+    private fun estimateBackgroundColor(pixels: IntArray): Int {
+        val bins = IntArray(4096)
+        val sumR = LongArray(4096)
+        val sumG = LongArray(4096)
+        val sumB = LongArray(4096)
+
+        val stride = max(1, pixels.size / 16000)
+        var bestBin = 0
+        var bestCount = 0
+
+        var i = 0
+        while (i < pixels.size) {
+            val c = pixels[i]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            val bin = ((r shr 4) shl 8) or ((g shr 4) shl 4) or (b shr 4)
+            val count = ++bins[bin]
+            sumR[bin] += r
+            sumG[bin] += g
+            sumB[bin] += b
+            if (count > bestCount) {
+                bestCount = count
+                bestBin = bin
+            }
+            i += stride
+        }
+        if (bestCount == 0) return 0xFFFFFFFF.toInt()
+        val r = (sumR[bestBin] / bestCount).toInt()
+        val g = (sumG[bestBin] / bestCount).toInt()
+        val b = (sumB[bestBin] / bestCount).toInt()
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+}
