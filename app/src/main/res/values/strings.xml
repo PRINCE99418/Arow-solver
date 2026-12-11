@@ -1,3 +1,8 @@
 <resources>
-    <string name="app_name">My Application</string>
+    <string name="app_name">Arrow Guide</string>
+    <string name="notification_channel_name">Arrow Guide Overlay</string>
+    <string name="notification_channel_desc">Keeps the Arrow Guide floating assistant and screen scanner active.</string>
+    <string name="notification_title">Arrow Guide Active</string>
+    <string name="notification_text">Floating assistant ready. Tap the bubble over Arrow Puzzle to scan.</string>
+    <string name="notification_action_stop">Stop Guide</string>
 </resources>

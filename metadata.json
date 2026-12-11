@@ -1,6 +1,8 @@
 {
-  "name": "",
-  "description": "",
+  "name": "Arrow Guide",
+  "description": "Offline floating puzzle assistant overlay for Arrow Puzzle with on-device screen detection, memoized solver, touch-passthrough highlights, Hinglish/English UI, and MIUI setup helper.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

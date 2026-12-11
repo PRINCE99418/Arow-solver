@@ -1,39 +1,223 @@
 package com.example
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
-import com.example.ui.theme.MyApplicationTheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.example.capture.GuideForegroundService
+import com.example.ui.MainViewModel
+import com.example.ui.PermissionHelpers
+import com.example.ui.screens.CalibrationScreen
+import com.example.ui.screens.DebugViewScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.MiuiGuideScreen
+import com.example.ui.screens.OnboardingScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.strings.stringsFor
+import com.example.ui.theme.ArrowGuideTheme
+
+private object Routes {
+    const val ONBOARDING = "onboarding"
+    const val HOME = "home"
+    const val CALIBRATION = "calibration"
+    const val DEBUG = "debug"
+    const val SETTINGS = "settings"
+    const val MIUI_GUIDE = "miui_guide"
+}
 
 class MainActivity : ComponentActivity() {
-  override fun onCreate(savedInstanceState: Bundle?) {
-    super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
-    setContent {
-      MyApplicationTheme {
-        Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-          Greeting(name = "Android", modifier = Modifier.padding(innerPadding))
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            ArrowGuideRoot()
         }
-      }
     }
-  }
 }
 
 @Composable
-fun Greeting(name: String, modifier: Modifier = Modifier) {
-  Text(text = "Hello $name!", modifier = modifier)
-}
+private fun ArrowGuideRoot(
+    viewModel: MainViewModel = viewModel()
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-@Preview(showBackground = true)
-@Composable
-fun GreetingPreview() {
-  MyApplicationTheme { Greeting("Android") }
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val permissions by viewModel.permissions.collectAsStateWithLifecycle()
+    val session by viewModel.sessionState.collectAsStateWithLifecycle()
+    val calibration by viewModel.calibration.collectAsStateWithLifecycle()
+
+    val copy = stringsFor(settings.language)
+    val navController = rememberNavController()
+
+    // Refresh overlay & notification permission badges whenever user returns from System Settings.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshPermissions()
+    }
+
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            val startIntent = GuideForegroundService.createStartIntent(
+                context = context,
+                resultCode = result.resultCode,
+                data = data
+            )
+            ContextCompat.startForegroundService(context, startIntent)
+        } else {
+            Toast.makeText(context, copy.toastCaptureDenied, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun requestStartOrStopGuide() {
+        if (session.isServiceRunning) {
+            context.startService(GuideForegroundService.createStopIntent(context))
+            return
+        }
+        if (!PermissionHelpers.hasOverlayPermission(context)) {
+            Toast.makeText(context, copy.toastNeedOverlay, Toast.LENGTH_SHORT).show()
+            PermissionHelpers.openOverlayPermissionSettings(context)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !PermissionHelpers.hasNotificationPermission(context)
+        ) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val projectionManager =
+            context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        mediaProjectionLauncher.launch(projectionManager.createScreenCaptureIntent())
+    }
+
+    ArrowGuideTheme(darkTheme = settings.darkTheme) {
+        val startDestination = if (settings.hasCompletedOnboarding) Routes.HOME else Routes.ONBOARDING
+
+        NavHost(
+            navController = navController,
+            startDestination = startDestination
+        ) {
+            composable(Routes.ONBOARDING) {
+                OnboardingScreen(
+                    copy = copy,
+                    language = settings.language,
+                    onToggleLanguage = viewModel::toggleLanguageQuick,
+                    onContinue = {
+                        viewModel.completeOnboarding()
+                        navController.navigate(Routes.HOME) {
+                            popUpTo(Routes.ONBOARDING) { inclusive = true }
+                        }
+                    }
+                )
+            }
+
+            composable(Routes.HOME) {
+                HomeScreen(
+                    copy = copy,
+                    language = settings.language,
+                    permissions = permissions,
+                    session = session,
+                    onToggleLanguage = viewModel::toggleLanguageQuick,
+                    onStartOrStopGuide = ::requestStartOrStopGuide,
+                    onOpenGame = {
+                        val launched = PermissionHelpers.launchTargetGame(context)
+                        if (!launched) {
+                            Toast.makeText(context, copy.gameNotInstalled, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onGrantOverlay = { PermissionHelpers.openOverlayPermissionSettings(context) },
+                    onGrantNotification = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            PermissionHelpers.openAppDetailsSettings(context)
+                        }
+                    },
+                    onOpenCalibration = { navController.navigate(Routes.CALIBRATION) },
+                    onOpenDebug = { navController.navigate(Routes.DEBUG) },
+                    onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                    onOpenMiuiGuide = { navController.navigate(Routes.MIUI_GUIDE) }
+                )
+            }
+
+            composable(Routes.CALIBRATION) {
+                CalibrationScreen(
+                    copy = copy,
+                    calibration = calibration,
+                    session = session,
+                    onSave = { profile, done -> viewModel.saveCalibrationAndRetest(profile, done) },
+                    onReset = { done -> viewModel.resetCalibration(done) },
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Routes.DEBUG) {
+                DebugViewScreen(
+                    copy = copy,
+                    session = session,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Routes.SETTINGS) {
+                SettingsScreen(
+                    copy = copy,
+                    settings = settings,
+                    onLanguageChange = viewModel::setLanguage,
+                    onDefaultModeChange = viewModel::setDefaultHighlightMode,
+                    onColorPresetChange = viewModel::setHighlightColor,
+                    onGlowChange = viewModel::setGlowIntensity,
+                    onScanIntervalChange = viewModel::setScanIntervalMs,
+                    onShowStepNumbersChange = viewModel::setShowStepNumbers,
+                    onShowBlockedOutlinesChange = viewModel::setShowBlockedOutlines,
+                    onDarkThemeChange = viewModel::setDarkTheme,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Routes.MIUI_GUIDE) {
+                MiuiGuideScreen(
+                    copy = copy,
+                    onOpenAutostart = { PermissionHelpers.openMiuiAutostart(context) },
+                    onOpenPopupPerms = { PermissionHelpers.openMiuiOtherPermissions(context) },
+                    onOpenBattery = { PermissionHelpers.openBatteryOptimizationSettings(context) },
+                    onBack = { navController.popBackStack() }
+                )
+            }
+        }
+    }
 }
