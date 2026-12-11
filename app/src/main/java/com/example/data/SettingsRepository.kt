@@ -24,10 +24,13 @@ class SettingsRepository(private val context: Context) {
         val LANGUAGE = stringPreferencesKey("language")
         val DEFAULT_MODE = stringPreferencesKey("default_highlight_mode")
         val HIGHLIGHT_COLOR = stringPreferencesKey("highlight_color")
+        val CUSTOM_COLOR_ARGB = longPreferencesKey("custom_highlight_color_argb")
         val GLOW_INTENSITY = floatPreferencesKey("glow_intensity")
         val SCAN_INTERVAL_MS = longPreferencesKey("scan_interval_ms")
+        val AUTO_TAP_DELAY_MS = longPreferencesKey("auto_tap_delay_ms")
         val SHOW_STEP_NUMBERS = booleanPreferencesKey("show_step_numbers")
         val SHOW_BLOCKED_OUTLINES = booleanPreferencesKey("show_blocked_outlines")
+        val SHOW_EXIT_PATHS = booleanPreferencesKey("show_exit_paths")
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
     }
@@ -45,14 +48,19 @@ class SettingsRepository(private val context: Context) {
             runCatching { HighlightColorPreset.valueOf(it) }.getOrNull()
         } ?: HighlightColorPreset.EMERALD_NEON
 
+        val customArgb = prefs[Keys.CUSTOM_COLOR_ARGB] ?: color.colorHex
+
         AppSettings(
             language = language,
             defaultHighlightMode = mode,
             highlightColor = color,
-            glowIntensity = (prefs[Keys.GLOW_INTENSITY] ?: 0.8f).coerceIn(0.2f, 1.0f),
-            scanIntervalMs = (prefs[Keys.SCAN_INTERVAL_MS] ?: 1200L).coerceIn(1000L, 1500L),
+            customHighlightColorArgb = customArgb,
+            glowIntensity = (prefs[Keys.GLOW_INTENSITY] ?: 0.85f).coerceIn(0.2f, 1.0f),
+            scanIntervalMs = (prefs[Keys.SCAN_INTERVAL_MS] ?: 300L).coerceIn(250L, 1500L),
+            autoTapDelayMs = (prefs[Keys.AUTO_TAP_DELAY_MS] ?: 280L).coerceIn(220L, 800L),
             showStepNumbers = prefs[Keys.SHOW_STEP_NUMBERS] ?: true,
             showBlockedOutlines = prefs[Keys.SHOW_BLOCKED_OUTLINES] ?: false,
+            showExitPaths = prefs[Keys.SHOW_EXIT_PATHS] ?: false,
             darkTheme = prefs[Keys.DARK_THEME] ?: true,
             hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false
         )
@@ -77,8 +85,8 @@ class SettingsRepository(private val context: Context) {
                 topFrac = (prefs[topKey] ?: 0.19f).coerceIn(0.02f, 0.45f),
                 rightFrac = (prefs[rightKey] ?: 0.94f).coerceIn(0.55f, 1.0f),
                 bottomFrac = (prefs[bottomKey] ?: 0.80f).coerceIn(0.50f, 0.98f),
-                gridRows = (prefs[rowsKey] ?: 7).coerceIn(3, 14),
-                gridCols = (prefs[colsKey] ?: 7).coerceIn(3, 14),
+                gridRows = (prefs[rowsKey] ?: 7).coerceIn(3, 48),
+                gridCols = (prefs[colsKey] ?: 7).coerceIn(3, 48),
                 useManualCrop = prefs[manualKey] ?: false
             )
         }
@@ -94,8 +102,8 @@ class SettingsRepository(private val context: Context) {
             prefs[floatPreferencesKey("cal_${safeKey}_top")] = profile.topFrac.coerceIn(0.02f, 0.45f)
             prefs[floatPreferencesKey("cal_${safeKey}_right")] = profile.rightFrac.coerceIn(0.55f, 1.0f)
             prefs[floatPreferencesKey("cal_${safeKey}_bottom")] = profile.bottomFrac.coerceIn(0.50f, 0.98f)
-            prefs[intPreferencesKey("cal_${safeKey}_rows")] = profile.gridRows.coerceIn(3, 14)
-            prefs[intPreferencesKey("cal_${safeKey}_cols")] = profile.gridCols.coerceIn(3, 14)
+            prefs[intPreferencesKey("cal_${safeKey}_rows")] = profile.gridRows.coerceIn(3, 48)
+            prefs[intPreferencesKey("cal_${safeKey}_cols")] = profile.gridCols.coerceIn(3, 48)
             prefs[booleanPreferencesKey("cal_${safeKey}_manual")] = profile.useManualCrop
         }
     }
@@ -113,7 +121,16 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setHighlightColor(preset: HighlightColorPreset) {
-        context.arrowGuideDataStore.edit { it[Keys.HIGHLIGHT_COLOR] = preset.name }
+        context.arrowGuideDataStore.edit {
+            it[Keys.HIGHLIGHT_COLOR] = preset.name
+            it[Keys.CUSTOM_COLOR_ARGB] = preset.colorHex
+        }
+    }
+
+    suspend fun setCustomHighlightColor(argb: Long) {
+        context.arrowGuideDataStore.edit {
+            it[Keys.CUSTOM_COLOR_ARGB] = (argb or 0xFF000000L)
+        }
     }
 
     suspend fun setGlowIntensity(intensity: Float) {
@@ -121,7 +138,11 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setScanIntervalMs(intervalMs: Long) {
-        context.arrowGuideDataStore.edit { it[Keys.SCAN_INTERVAL_MS] = intervalMs.coerceIn(1000L, 1500L) }
+        context.arrowGuideDataStore.edit { it[Keys.SCAN_INTERVAL_MS] = intervalMs.coerceIn(250L, 1500L) }
+    }
+
+    suspend fun setAutoTapDelayMs(delayMs: Long) {
+        context.arrowGuideDataStore.edit { it[Keys.AUTO_TAP_DELAY_MS] = delayMs.coerceIn(220L, 800L) }
     }
 
     suspend fun setShowStepNumbers(show: Boolean) {
@@ -130,6 +151,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setShowBlockedOutlines(show: Boolean) {
         context.arrowGuideDataStore.edit { it[Keys.SHOW_BLOCKED_OUTLINES] = show }
+    }
+
+    suspend fun setShowExitPaths(show: Boolean) {
+        context.arrowGuideDataStore.edit { it[Keys.SHOW_EXIT_PATHS] = show }
     }
 
     suspend fun setDarkTheme(dark: Boolean) {

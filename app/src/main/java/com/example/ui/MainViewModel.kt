@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 data class PermissionStatusUi(
     val overlayGranted: Boolean = false,
     val notificationGranted: Boolean = true,
+    val autoTapServiceGranted: Boolean = false,
     val isXiaomiDevice: Boolean = false,
     val isTargetGameInstalled: Boolean = false
 )
@@ -82,6 +83,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             PermissionStatusUi(
                 overlayGranted = PermissionHelpers.hasOverlayPermission(ctx),
                 notificationGranted = PermissionHelpers.hasNotificationPermission(ctx),
+                autoTapServiceGranted = PermissionHelpers.isAutoTapServiceEnabled(ctx),
                 isXiaomiDevice = PermissionHelpers.isMiuiOrXiaomiDevice(),
                 isTargetGameInstalled = PermissionHelpers.isTargetGameInstalled(ctx)
             )
@@ -118,6 +120,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setHighlightColor(preset) }
     }
 
+    fun setCustomHighlightColor(argb: Long) {
+        viewModelScope.launch { settingsRepo.setCustomHighlightColor(argb) }
+    }
+
     fun setGlowIntensity(intensity: Float) {
         viewModelScope.launch { settingsRepo.setGlowIntensity(intensity) }
     }
@@ -126,12 +132,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setScanIntervalMs(intervalMs) }
     }
 
+    fun setAutoTapDelayMs(delayMs: Long) {
+        viewModelScope.launch { settingsRepo.setAutoTapDelayMs(delayMs) }
+    }
+
     fun setShowStepNumbers(show: Boolean) {
         viewModelScope.launch { settingsRepo.setShowStepNumbers(show) }
     }
 
     fun setShowBlockedOutlines(show: Boolean) {
         viewModelScope.launch { settingsRepo.setShowBlockedOutlines(show) }
+    }
+
+    fun setShowExitPaths(show: Boolean) {
+        viewModelScope.launch { settingsRepo.setShowExitPaths(show) }
     }
 
     fun setDarkTheme(dark: Boolean) {

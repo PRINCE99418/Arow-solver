@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,10 +24,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Smartphone
@@ -46,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,9 +59,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.AppLanguage
+import com.example.data.AppSettings
 import com.example.data.GuideSessionState
 import com.example.ui.PermissionStatusUi
 import com.example.ui.strings.AppCopy
@@ -64,7 +75,7 @@ import com.example.ui.strings.AppCopy
 @Composable
 fun HomeScreen(
     copy: AppCopy,
-    language: AppLanguage,
+    settings: AppSettings,
     permissions: PermissionStatusUi,
     session: GuideSessionState,
     onToggleLanguage: () -> Unit,
@@ -72,13 +83,17 @@ fun HomeScreen(
     onOpenGame: () -> Unit,
     onGrantOverlay: () -> Unit,
     onGrantNotification: () -> Unit,
+    onGrantAutoTap: () -> Unit,
     onOpenCalibration: () -> Unit,
     onOpenDebug: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenMiuiGuide: () -> Unit
 ) {
-    val primaryGlow = MaterialTheme.colorScheme.primary
+    val activeAccent = Color(settings.customHighlightColorArgb)
     val secondaryGlow = MaterialTheme.colorScheme.secondary
+    val hexLabel = remember(settings.customHighlightColorArgb) {
+        String.format("#%06X", (settings.customHighlightColorArgb and 0xFFFFFFL))
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -98,23 +113,60 @@ fun HomeScreen(
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Header Row
+                // Flagship Brand Header Row with New Pro Logo
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = copy.appTitle,
-                            style = MaterialTheme.typography.displaySmall,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = copy.appSubtitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(15.dp))
+                                .border(
+                                    width = 1.5.dp,
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(activeAccent, secondaryGlow)
+                                    ),
+                                    shape = RoundedCornerShape(15.dp)
+                                )
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.img_pro_logo_fg_1796991261734),
+                                contentDescription = copy.appTitle,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = copy.appTitle,
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = activeAccent.copy(alpha = 0.14f),
+                                border = BorderStroke(0.75.dp, activeAccent.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = copy.proVersionTag,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = activeAccent,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
 
                     FilledTonalButton(
@@ -125,21 +177,21 @@ fun HomeScreen(
                         Icon(
                             imageVector = Icons.Rounded.Translate,
                             contentDescription = "Switch Language",
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (language == AppLanguage.HINGLISH) "Hinglish" else "EN")
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(if (settings.language == AppLanguage.HINGLISH) "Hinglish" else "EN")
                     }
                 }
 
-                // Hero Start Guide Card with subtle neon radial aura
+                // Hero Start Guide Card with dynamic custom-color aura
                 Card(
                     shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(
-                        width = 1.dp,
+                        width = 1.2.dp,
                         color = if (session.isServiceRunning) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                            activeAccent.copy(alpha = 0.72f)
                         } else {
                             MaterialTheme.colorScheme.outline
                         }
@@ -152,17 +204,17 @@ fun HomeScreen(
                                 drawCircle(
                                     brush = Brush.radialGradient(
                                         colors = listOf(
-                                            primaryGlow.copy(alpha = if (session.isServiceRunning) 0.22f else 0.13f),
+                                            activeAccent.copy(alpha = if (session.isServiceRunning) 0.24f else 0.14f),
                                             Color.Transparent
                                         ),
-                                        center = Offset(size.width * 0.85f, size.height * 0.15f),
+                                        center = Offset(size.width * 0.86f, size.height * 0.14f),
                                         radius = size.width * 0.75f
                                     )
                                 )
                                 drawCircle(
                                     brush = Brush.radialGradient(
                                         colors = listOf(
-                                            secondaryGlow.copy(alpha = 0.10f),
+                                            secondaryGlow.copy(alpha = 0.11f),
                                             Color.Transparent
                                         ),
                                         center = Offset(size.width * 0.1f, size.height * 0.9f),
@@ -173,6 +225,17 @@ fun HomeScreen(
                             .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
+                        val statusText = when {
+                            session.isServiceRunning && session.isOverlayPaused -> copy.guidePausedStatus
+                            session.isServiceRunning -> copy.guideActiveStatus
+                            else -> copy.guideReadyStatus
+                        }
+                        val statusDotColor = when {
+                            session.isServiceRunning && session.isOverlayPaused -> MaterialTheme.colorScheme.tertiary
+                            session.isServiceRunning -> activeAccent
+                            else -> MaterialTheme.colorScheme.secondary
+                        }
+
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -181,19 +244,13 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .size(10.dp)
                                     .clip(CircleShape)
-                                    .background(
-                                        if (session.isServiceRunning) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.secondary
-                                        }
-                                    )
+                                    .background(statusDotColor)
                             )
                             Text(
-                                text = if (session.isServiceRunning) copy.guideActiveStatus else copy.guideReadyStatus,
+                                text = statusText,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (session.isServiceRunning) {
-                                    MaterialTheme.colorScheme.primary
+                                    statusDotColor
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 }
@@ -261,7 +318,80 @@ fun HomeScreen(
                     }
                 }
 
-                // Status Card (Overlay, Screen Capture, Notifications, MIUI)
+                // Quick 360-Degree Custom Overlay Color Bar
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenSettings)
+                        .testTag("home_color_wheel_card"),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, activeAccent.copy(alpha = 0.42f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(activeAccent)
+                                    .border(2.dp, Color.White.copy(alpha = 0.8f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Palette,
+                                    contentDescription = copy.homeCustomizeColor,
+                                    tint = Color.Black.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = copy.homeActiveColorLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = hexLabel,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = copy.homeCustomizeColor,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = activeAccent
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = activeAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Permission Status Card
                 Card(
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -313,6 +443,17 @@ fun HomeScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                         PermissionStatusRow(
+                            label = copy.autoTapPermLabel,
+                            isReady = permissions.autoTapServiceGranted,
+                            statusText = if (permissions.autoTapServiceGranted) copy.active else copy.optionalOff,
+                            actionLabel = if (permissions.autoTapServiceGranted) null else copy.grantAction,
+                            testTag = "fix_autotap_button",
+                            onAction = onGrantAutoTap
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        PermissionStatusRow(
                             label = copy.miuiPermLabel,
                             isReady = !permissions.isXiaomiDevice,
                             statusText = if (permissions.isXiaomiDevice) copy.needed else "MIUI",
@@ -338,6 +479,7 @@ fun HomeScreen(
                         icon = Icons.Rounded.CropFree,
                         title = copy.calibrationTitle,
                         subtitle = copy.calibrationSub,
+                        accentColor = secondaryGlow,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("nav_calibration_card"),
@@ -347,6 +489,7 @@ fun HomeScreen(
                         icon = Icons.Rounded.BugReport,
                         title = copy.debugTitle,
                         subtitle = copy.debugSub,
+                        accentColor = secondaryGlow,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("nav_debug_card"),
@@ -362,6 +505,7 @@ fun HomeScreen(
                         icon = Icons.Rounded.Settings,
                         title = copy.settingsTitle,
                         subtitle = copy.settingsSub,
+                        accentColor = activeAccent,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("nav_settings_card"),
@@ -371,6 +515,7 @@ fun HomeScreen(
                         icon = Icons.Rounded.Smartphone,
                         title = copy.miuiTitle,
                         subtitle = copy.miuiSub,
+                        accentColor = secondaryGlow,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("nav_miui_card"),
@@ -473,6 +618,7 @@ private fun ToolTileCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    accentColor: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -492,14 +638,14 @@ private fun ToolTileCard(
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = accentColor.copy(alpha = 0.14f),
                 modifier = Modifier.size(40.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = icon,
                         contentDescription = title,
-                        tint = MaterialTheme.colorScheme.secondary,
+                        tint = accentColor,
                         modifier = Modifier.size(22.dp)
                     )
                 }

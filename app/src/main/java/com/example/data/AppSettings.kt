@@ -8,6 +8,8 @@ enum class AppLanguage {
 enum class HighlightMode {
     SHOW_ALL_SAFE,
     NEXT_MOVE,
+    BEST_UNBLOCKER,
+    CHAIN_PREVIEW,
     FULL_SOLUTION
 }
 
@@ -16,23 +18,32 @@ enum class HighlightColorPreset(
     val labelEn: String,
     val labelHinglish: String
 ) {
-    EMERALD_NEON(0xFF10E88A, "Emerald Neon", "Chamakta Hara"),
-    ELECTRIC_CYAN(0xFF38BDF8, "Electric Cyan", "Neela Glow"),
-    SOLAR_AMBER(0xFFFBBF24, "Solar Gold", "Sunehra Peela"),
-    MINT_PULSE(0xFF34D399, "Mint Pulse", "Mint Green")
+    EMERALD_NEON(0xFF10E88A, "Emerald", "Hara Glow"),
+    ELECTRIC_CYAN(0xFF38BDF8, "Cyan", "Neela Glow"),
+    HOT_MAGENTA(0xFFF43F5E, "Neon Pink", "Gulabi"),
+    SOLAR_AMBER(0xFFFBBF24, "Solar Gold", "Gold"),
+    ROYAL_VIOLET(0xFFA855F7, "Violet", "Purple")
 }
 
 data class AppSettings(
     val language: AppLanguage = AppLanguage.HINGLISH,
     val defaultHighlightMode: HighlightMode = HighlightMode.SHOW_ALL_SAFE,
     val highlightColor: HighlightColorPreset = HighlightColorPreset.EMERALD_NEON,
-    val glowIntensity: Float = 0.8f,
-    val scanIntervalMs: Long = 1200L,
+    /** Custom ARGB color selected from the 360-degree color wheel (always used as active overlay color). */
+    val customHighlightColorArgb: Long = HighlightColorPreset.EMERALD_NEON.colorHex,
+    val glowIntensity: Float = 0.85f,
+    /** Zero-flicker Auto-Scan polling interval in ms (250ms - 1500ms, default 300ms for instant tap response). */
+    val scanIntervalMs: Long = 300L,
+    /** Safe Auto-Tap delay between verified arrow taps in ms (220ms - 800ms, default 280ms so screen touch never freezes). */
+    val autoTapDelayMs: Long = 280L,
     val showStepNumbers: Boolean = true,
     val showBlockedOutlines: Boolean = false,
+    val showExitPaths: Boolean = false,
     val darkTheme: Boolean = true,
     val hasCompletedOnboarding: Boolean = false
-)
+) {
+    val activeHighlightColorInt: Int get() = customHighlightColorArgb.toInt()
+}
 
 data class CalibrationProfile(
     val resolutionKey: String,

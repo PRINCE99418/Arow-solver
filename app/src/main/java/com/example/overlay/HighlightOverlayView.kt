@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -13,22 +14,22 @@ import android.view.View
 import android.view.animation.LinearInterpolator
 import com.example.data.AppSettings
 import com.example.data.HighlightMode
+import com.example.solver.Direction
 import com.example.solver.SolveResult
 import com.example.vision.DetectedBoard
 import com.example.vision.ScreenCoordinateMapper
+import com.example.vision.ZeroFlickerTapTracker
+import kotlin.math.roundToInt
 
 /**
  * Transparent full-screen touch-passthrough overlay canvas (TYPE_APPLICATION_OVERLAY + FLAG_NOT_TOUCHABLE).
  *
- * Exact Arrow-Shape Recolor Rendering (ZERO circles, ZERO bounding boxes!):
- * - Traces directly over each safe arrow's exact pixel mask (every shaft segment, bend, and
- *   triangular arrowhead!) so the safe arrow itself cleanly changes color on screen.
- * - Blocked arrows remain completely clean & unmarked by default (no distracting circles or boxes);
- *   if the user enables "Blocked Arrows Red Tint" in Settings, blocked arrows are softly recolored
- *   along their exact shape only.
- * - NEXT_MOVE: smoothly pulses the #1 safe arrow's exact traced shape + optional crisp "1" badge.
- * - SHOW_ALL_SAFE: recolors every currently safe arrow in vibrant highlight color along its exact shape.
- * - FULL_SOLUTION: recolors safe & upcoming arrows along their exact shapes + step numbers (1, 2, 3...).
+ * Features:
+ * - Pixel-exact arrow-shape recolor using translucent alpha (0.72) so every safe arrow cleanly
+ *   changes color along its exact shape & arrowhead (ZERO circles/boxes) AND allows
+ *   [ZeroFlickerTapTracker] to detect tapped arrows instantaneously without ever hiding the overlay!
+ * - Supports Show All Safe, Next Move, Best Unblocker (+N impact pill), 3-Step Chain Preview,
+ *   Full Solution, and optional Exit Path laser beams.
  */
 class HighlightOverlayView(context: Context) : View(context) {
 
@@ -42,18 +43,25 @@ class HighlightOverlayView(context: Context) : View(context) {
     private var pulsePhase: Float = 0f
     private val locationOnScreen = IntArray(2)
 
-    // Cached pixel-exact recolored overlay bitmaps (rebuilt only when board/mode/settings change!)
     private var primaryRecolorBitmap: Bitmap? = null
     private var secondaryRecolorBitmap: Bitmap? = null
 
+    private var activePrimaryIds: Set<Int> = emptySet()
+    private var activeSecondaryIds: Set<Int> = emptySet()
+    private var bestUnblockerId: Int? = null
+    private var bestUnblockerCount: Int = 0
+    private var chainStepIds: List<Int> = emptyList()
+
     private val pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 950L
+        duration = 900L
         repeatCount = ValueAnimator.INFINITE
         repeatMode = ValueAnimator.REVERSE
         interpolator = LinearInterpolator()
         addUpdateListener { anim ->
             pulsePhase = anim.animatedValue as Float
-            if (detectedBoard != null && visibility == VISIBLE && mode == HighlightMode.NEXT_MOVE) {
+            if (detectedBoard != null && visibility == VISIBLE &&
+                (mode == HighlightMode.NEXT_MOVE || mode == HighlightMode.BEST_UNBLOCKER)
+            ) {
                 invalidate()
             }
         }
@@ -62,7 +70,13 @@ class HighlightOverlayView(context: Context) : View(context) {
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val secondaryBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-    // Fallback spine-stroke paints if compIdMask is empty (e.g., synthetic/legacy boards)
+    private val exitRayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2.2f)
+        strokeCap = Paint.Cap.ROUND
+        pathEffect = DashPathEffect(floatArrayOf(dp(8f), dp(6f)), 0f)
+    }
+
     private val fallbackStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -76,7 +90,7 @@ class HighlightOverlayView(context: Context) : View(context) {
     private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = Color.argb(235, 11, 15, 23)
-        strokeWidth = dp(1.8f)
+        strokeWidth = dp(1.6f)
     }
 
     private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -87,12 +101,16 @@ class HighlightOverlayView(context: Context) : View(context) {
     }
 
     private val destRectF = RectF()
+    private val pillRectF = RectF()
     private val tempPath = Path()
 
     init {
         setWillNotDraw(false)
         setBackgroundColor(Color.TRANSPARENT)
     }
+
+    fun getHighlightedPrimaryIds(): Set<Int> = activePrimaryIds
+    fun getHighlightedSecondaryIds(): Set<Int> = activeSecondaryIds
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -132,29 +150,54 @@ class HighlightOverlayView(context: Context) : View(context) {
         secondaryRecolorBitmap = null
     }
 
-    /**
-     * Generates pixel-exact traced arrow bitmaps from [DetectedBoard.compIdMask] with a crisp 1px
-     * luminous halo expansion so each highlighted arrow cleanly replaces the game's dark stroke
-     * with the user's chosen highlight color along its exact shape.
-     */
     private fun rebuildRecolorBitmaps() {
         releaseRecolorBitmaps()
+        activePrimaryIds = emptySet()
+        activeSecondaryIds = emptySet()
+        bestUnblockerId = null
+        bestUnblockerCount = 0
+        chainStepIds = emptyList()
+
         val board = detectedBoard ?: return
         val result = solveResult ?: return
         if (board.maskWidth <= 0 || board.maskHeight <= 0 || board.compIdMask.isEmpty()) return
 
         val (freeIds, blockedIds, orderedIds) = extractRoleSets(result)
-        val primaryIds = HashSet<Int>()
-        val secondaryTintIds = HashSet<Int>()
-        val blockedTintIds = HashSet<Int>()
+        computeBestUnblocker(board, freeIds, orderedIds)
+
+        val primaryIds = LinkedHashSet<Int>()
+        val secondaryTintIds = LinkedHashSet<Int>()
+        val blockedTintIds = LinkedHashSet<Int>()
+
+        val step2Color = Color.rgb(56, 189, 248) // Electric Cyan
+        val step3Color = Color.rgb(251, 191, 36) // Solar Gold
+        var step2Id: Int? = null
+        var step3Id: Int? = null
 
         when (mode) {
             HighlightMode.NEXT_MOVE -> {
                 val nextId = orderedIds.firstOrNull() ?: freeIds.firstOrNull()
                 if (nextId != null) primaryIds.add(nextId)
             }
+            HighlightMode.BEST_UNBLOCKER -> {
+                val bestId = bestUnblockerId ?: orderedIds.firstOrNull() ?: freeIds.firstOrNull()
+                if (bestId != null) primaryIds.add(bestId)
+            }
             HighlightMode.SHOW_ALL_SAFE -> {
                 primaryIds.addAll(freeIds)
+            }
+            HighlightMode.CHAIN_PREVIEW -> {
+                val chain = orderedIds.take(3).ifEmpty { freeIds.take(3) }
+                chainStepIds = chain
+                if (chain.isNotEmpty()) primaryIds.add(chain[0])
+                if (chain.size >= 2) {
+                    step2Id = chain[1]
+                    secondaryTintIds.add(chain[1])
+                }
+                if (chain.size >= 3) {
+                    step3Id = chain[2]
+                    secondaryTintIds.add(chain[2])
+                }
             }
             HighlightMode.FULL_SOLUTION -> {
                 primaryIds.addAll(freeIds)
@@ -172,16 +215,21 @@ class HighlightOverlayView(context: Context) : View(context) {
             }
         }
 
+        activePrimaryIds = primaryIds
+        activeSecondaryIds = secondaryTintIds
+
         val w = board.maskWidth
         val h = board.maskHeight
         val mask = board.compIdMask
         val glow = settings.glowIntensity.coerceIn(0.2f, 1.0f)
 
-        val baseColor = settings.highlightColor.colorHex.toInt()
-        val coreColor = withAlpha(baseColor, (220 + 35 * glow).toInt().coerceIn(220, 255))
-        val haloColor = withAlpha(baseColor, (95 * glow).toInt().coerceIn(35, 130))
+        val baseColor = settings.activeHighlightColorInt
+        // Fixed translucent alpha (~0.72) ensures vivid arrow color replacement while leaving ~28%
+        // of underlying game pixels visible for zero-flicker instant disappearance tracking!
+        val primaryAlpha = (ZeroFlickerTapTracker.PRIMARY_OVERLAY_ALPHA * 255f).roundToInt()
+        val coreColor = withAlpha(baseColor, primaryAlpha)
+        val haloColor = withAlpha(baseColor, (78 * glow).roundToInt().coerceIn(28, 105))
 
-        // 1. Primary safe-arrow exact-shape bitmap
         if (primaryIds.isNotEmpty()) {
             val outPixels = IntArray(w * h)
             for (i in mask.indices) {
@@ -190,22 +238,26 @@ class HighlightOverlayView(context: Context) : View(context) {
                     outPixels[i] = coreColor
                 }
             }
-            // Subtle 1px halo dilation around exact arrow pixels for smooth anti-aliased edge coverage
             applyOnePixelHalo(outPixels, w, h, coreColor, haloColor)
             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             bmp.setPixels(outPixels, 0, w, 0, 0, w, h)
             primaryRecolorBitmap = bmp
         }
 
-        // 2. Secondary (upcoming full-solution tint or optional dim red blocked shape tint)
         if (secondaryTintIds.isNotEmpty() || blockedTintIds.isNotEmpty()) {
-            val upcomingColor = withAlpha(baseColor, (125 * glow).toInt().coerceIn(75, 155))
-            val blockedColor = Color.argb(125, 239, 68, 68)
+            val secAlpha = (ZeroFlickerTapTracker.SECONDARY_OVERLAY_ALPHA * 255f).roundToInt()
+            val upcomingColor = withAlpha(baseColor, secAlpha)
+            val step2Tint = withAlpha(step2Color, primaryAlpha)
+            val step3Tint = withAlpha(step3Color, primaryAlpha)
+            val blockedColor = Color.argb(110, 239, 68, 68)
+
             val secPixels = IntArray(w * h)
             for (i in mask.indices) {
                 val id = mask[i]
                 if (id <= 0) continue
                 when {
+                    id == step2Id -> secPixels[i] = step2Tint
+                    id == step3Id -> secPixels[i] = step3Tint
                     id in secondaryTintIds -> secPixels[i] = upcomingColor
                     id in blockedTintIds -> secPixels[i] = blockedColor
                 }
@@ -214,6 +266,38 @@ class HighlightOverlayView(context: Context) : View(context) {
             bmp.setPixels(secPixels, 0, w, 0, 0, w, h)
             secondaryRecolorBitmap = bmp
         }
+    }
+
+    private fun computeBestUnblocker(
+        board: DetectedBoard,
+        freeIds: Set<Int>,
+        orderedIds: List<Int>
+    ) {
+        if (freeIds.isEmpty()) return
+        var bestId = orderedIds.firstOrNull() ?: freeIds.first()
+        var bestImmediateUnblocks = -1
+        var bestTotalDeps = -1
+
+        for (candId in freeIds) {
+            var immediate = 0
+            var totalDeps = 0
+            for ((otherId, blockers) in board.blockersById) {
+                if (otherId == candId) continue
+                if (candId in blockers) {
+                    totalDeps++
+                    if (blockers.size == 1) immediate++
+                }
+            }
+            if (immediate > bestImmediateUnblocks ||
+                (immediate == bestImmediateUnblocks && totalDeps > bestTotalDeps)
+            ) {
+                bestImmediateUnblocks = immediate
+                bestTotalDeps = totalDeps
+                bestId = candId
+            }
+        }
+        bestUnblockerId = bestId
+        bestUnblockerCount = bestImmediateUnblocks.coerceAtLeast(0)
     }
 
     private fun applyOnePixelHalo(
@@ -257,7 +341,40 @@ class HighlightOverlayView(context: Context) : View(context) {
         val mappedCrop = mapper.mapRect(board.maskCropRectBitmap)
         destRectF.set(mappedCrop.left, mappedCrop.top, mappedCrop.right, mappedCrop.bottom)
 
-        // 1. Secondary shape tint (upcoming solution steps or optional dim red blocked shape tint)
+        // 1. Optional Exit Path laser beams (drawn underneath arrow highlight)
+        if (settings.showExitPaths && activePrimaryIds.isNotEmpty()) {
+            val mappedBoard = mapper.mapRect(board.boardRectBitmap)
+            val baseColor = settings.activeHighlightColorInt
+            exitRayPaint.color = withAlpha(baseColor, (150 * settings.glowIntensity).roundToInt().coerceIn(70, 190))
+
+            for (arrowId in activePrimaryIds) {
+                val visual = board.visuals[arrowId] ?: continue
+                val tip = mapper.mapPoint(visual.tipPointInBitmap)
+                val endX: Float
+                val endY: Float
+                when (visual.arrow.direction) {
+                    Direction.UP -> {
+                        endX = tip.x
+                        endY = (mappedBoard.top - dp(12f)).coerceAtLeast(0f)
+                    }
+                    Direction.DOWN -> {
+                        endX = tip.x
+                        endY = (mappedBoard.bottom + dp(12f)).coerceAtMost(height.toFloat())
+                    }
+                    Direction.LEFT -> {
+                        endX = (mappedBoard.left - dp(12f)).coerceAtLeast(0f)
+                        endY = tip.y
+                    }
+                    Direction.RIGHT -> {
+                        endX = (mappedBoard.right + dp(12f)).coerceAtMost(width.toFloat())
+                        endY = tip.y
+                    }
+                }
+                canvas.drawLine(tip.x, tip.y, endX, endY, exitRayPaint)
+            }
+        }
+
+        // 2. Secondary exact-shape tint (Chain steps 2 & 3, Full Solution upcoming, or optional dim red blocked)
         secondaryRecolorBitmap?.let { secBmp ->
             if (!secBmp.isRecycled) {
                 secondaryBitmapPaint.alpha = 255
@@ -265,11 +382,11 @@ class HighlightOverlayView(context: Context) : View(context) {
             }
         }
 
-        // 2. Primary exact-shape recolored safe arrow(s)
+        // 3. Primary exact-shape recolored safe arrow(s)
         val priBmp = primaryRecolorBitmap
         if (priBmp != null && !priBmp.isRecycled) {
-            bitmapPaint.alpha = if (mode == HighlightMode.NEXT_MOVE) {
-                (175 + 80 * pulsePhase).toInt().coerceIn(170, 255)
+            bitmapPaint.alpha = if (mode == HighlightMode.NEXT_MOVE || mode == HighlightMode.BEST_UNBLOCKER) {
+                (205 + 50 * pulsePhase).roundToInt().coerceIn(200, 255)
             } else {
                 255
             }
@@ -278,22 +395,47 @@ class HighlightOverlayView(context: Context) : View(context) {
             drawFallbackSpineHighlight(canvas, board, result, mapper)
         }
 
-        // 3. Optional crisp step number badges (ONLY when showStepNumbers is ON & mode uses numbers)
-        if (!settings.showStepNumbers) return
+        // 4. Compact mode-specific badges (never cluttering Show All Safe!)
         val (freeIds, _, orderedIds) = extractRoleSets(result)
-        val baseColor = settings.highlightColor.colorHex.toInt()
+        val baseColor = settings.activeHighlightColorInt
 
         when (mode) {
+            HighlightMode.SHOW_ALL_SAFE -> Unit
+
             HighlightMode.NEXT_MOVE -> {
+                if (!settings.showStepNumbers) return
                 val nextId = orderedIds.firstOrNull() ?: freeIds.firstOrNull() ?: return
                 val visual = board.visuals[nextId] ?: return
                 val head = mapper.mapPoint(visual.headCenterInBitmap)
                 drawCompactBadge(canvas, head.x, head.y, "1", baseColor, emphasized = true)
             }
-            HighlightMode.SHOW_ALL_SAFE -> {
-                // Keep Show All Safe ultra-clean: pure exact arrow color change without circle clutter!
+
+            HighlightMode.BEST_UNBLOCKER -> {
+                val targetId = bestUnblockerId ?: return
+                val visual = board.visuals[targetId] ?: return
+                val head = mapper.mapPoint(visual.headCenterInBitmap)
+                val label = if (bestUnblockerCount > 0) "+$bestUnblockerCount" else "★"
+                drawPillBadge(canvas, head.x, head.y - dp(12f), label, baseColor)
             }
+
+            HighlightMode.CHAIN_PREVIEW -> {
+                val colors = listOf(baseColor, Color.rgb(56, 189, 248), Color.rgb(251, 191, 36))
+                chainStepIds.forEachIndexed { idx, id ->
+                    val visual = board.visuals[id] ?: return@forEachIndexed
+                    val head = mapper.mapPoint(visual.headCenterInBitmap)
+                    drawCompactBadge(
+                        canvas = canvas,
+                        cx = head.x,
+                        cy = head.y,
+                        label = (idx + 1).toString(),
+                        color = colors.getOrElse(idx) { baseColor },
+                        emphasized = idx == 0
+                    )
+                }
+            }
+
             HighlightMode.FULL_SOLUTION -> {
+                if (!settings.showStepNumbers) return
                 for ((index, arrowId) in orderedIds.withIndex()) {
                     val visual = board.visuals[arrowId] ?: continue
                     val head = mapper.mapPoint(visual.headCenterInBitmap)
@@ -318,12 +460,14 @@ class HighlightOverlayView(context: Context) : View(context) {
     ) {
         val (freeIds, _, orderedIds) = extractRoleSets(result)
         val targets = when (mode) {
-            HighlightMode.NEXT_MOVE -> listOfNotNull(orderedIds.firstOrNull() ?: freeIds.firstOrNull())
+            HighlightMode.NEXT_MOVE, HighlightMode.BEST_UNBLOCKER ->
+                listOfNotNull(orderedIds.firstOrNull() ?: freeIds.firstOrNull())
             HighlightMode.SHOW_ALL_SAFE -> freeIds.toList()
+            HighlightMode.CHAIN_PREVIEW -> orderedIds.take(3)
             HighlightMode.FULL_SOLUTION -> orderedIds
         }
-        val baseColor = settings.highlightColor.colorHex.toInt()
-        fallbackStrokePaint.color = baseColor
+        val baseColor = settings.activeHighlightColorInt
+        fallbackStrokePaint.color = withAlpha(baseColor, 184)
         fallbackStrokePaint.strokeWidth = (board.estimatedStrokeWidthPx * mapper.scaleX).coerceIn(dp(2.5f), dp(10f))
 
         for (id in targets) {
@@ -332,9 +476,7 @@ class HighlightOverlayView(context: Context) : View(context) {
             if (poly.size < 2) continue
             tempPath.reset()
             tempPath.moveTo(poly[0].x, poly[0].y)
-            for (i in 1 until poly.size) {
-                tempPath.lineTo(poly[i].x, poly[i].y)
-            }
+            for (i in 1 until poly.size) tempPath.lineTo(poly[i].x, poly[i].y)
             canvas.drawPath(tempPath, fallbackStrokePaint)
         }
     }
@@ -347,12 +489,32 @@ class HighlightOverlayView(context: Context) : View(context) {
         color: Int,
         emphasized: Boolean
     ) {
-        val radius = if (emphasized) dp(11f) else dp(9.5f)
+        val radius = if (emphasized) dp(10.5f) else dp(9f)
         badgeBgPaint.color = color
         canvas.drawCircle(cx, cy, radius, badgeBgPaint)
         canvas.drawCircle(cx, cy, radius, badgeBorderPaint)
 
-        badgeTextPaint.textSize = if (label.length >= 3) dp(8.5f) else if (emphasized) dp(11f) else dp(9.5f)
+        badgeTextPaint.textSize = if (label.length >= 3) dp(8f) else if (emphasized) dp(10.5f) else dp(9f)
+        val textOffset = (badgeTextPaint.descent() + badgeTextPaint.ascent()) * 0.5f
+        canvas.drawText(label, cx, cy - textOffset, badgeTextPaint)
+    }
+
+    private fun drawPillBadge(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        label: String,
+        color: Int
+    ) {
+        badgeTextPaint.textSize = dp(11f)
+        val textW = badgeTextPaint.measureText(label)
+        val halfW = (textW * 0.5f + dp(7f)).coerceAtLeast(dp(14f))
+        val halfH = dp(10.5f)
+        pillRectF.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+        badgeBgPaint.color = color
+        canvas.drawRoundRect(pillRectF, halfH, halfH, badgeBgPaint)
+        canvas.drawRoundRect(pillRectF, halfH, halfH, badgeBorderPaint)
+
         val textOffset = (badgeTextPaint.descent() + badgeTextPaint.ascent()) * 0.5f
         canvas.drawText(label, cx, cy - textOffset, badgeTextPaint)
     }

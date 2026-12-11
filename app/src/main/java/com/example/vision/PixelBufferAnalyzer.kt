@@ -278,6 +278,8 @@ class PixelBufferAnalyzer {
             )
             arrows.add(arrow)
 
+            val sampledCore = sampleCorePixels(comp, distMap, maxSamples = 32)
+
             visuals[comp.id] = DetectedArrowVisual(
                 arrow = arrow,
                 boundsInBitmap = Rect2D(
@@ -297,7 +299,8 @@ class PixelBufferAnalyzer {
                 polylineInBitmap = headInfo.spinePoints.map { Point2D(toBmpX(it.x), toBmpY(it.y)) },
                 colorArgb = comp.colorArgb,
                 confidence = headInfo.confidence,
-                pixelCount = comp.pixels.size
+                pixelCount = comp.pixels.size,
+                sampledCoreMaskIndices = sampledCore
             )
         }
 
@@ -330,9 +333,28 @@ class PixelBufferAnalyzer {
             maskHeight = workH,
             maskCropRectBitmap = maskCropRectBitmap,
             compIdMask = compIdMask,
-            estimatedStrokeWidthPx = estimatedStrokeWidth / scale
+            estimatedStrokeWidthPx = estimatedStrokeWidth / scale,
+            bgColorArgb = bgColor
         )
         return DetectionOutcome.Found(detected)
+    }
+
+    private fun sampleCorePixels(comp: RawComponent, distMap: IntArray, maxSamples: Int): IntArray {
+        val pixels = comp.pixels
+        if (pixels.isEmpty()) return IntArray(0)
+        // Prefer solid interior pixels (dist >= 6, i.e., >= 2px from background) so anti-aliasing never confuses tracking.
+        val interior = ArrayList<Int>(min(pixels.size, 256))
+        for (p in pixels) {
+            if (distMap[p] >= 6) interior.add(p)
+        }
+        val source = if (interior.size >= 8) interior else pixels.asList()
+        if (source.size <= maxSamples) return source.toIntArray()
+        val out = IntArray(maxSamples)
+        val step = source.size.toFloat() / maxSamples.toFloat()
+        for (i in 0 until maxSamples) {
+            out[i] = source[(i * step).toInt().coerceIn(0, source.size - 1)]
+        }
+        return out
     }
 
     private fun analyzeArrowHeadAndDirection(

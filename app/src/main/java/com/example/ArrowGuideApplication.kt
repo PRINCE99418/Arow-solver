@@ -6,6 +6,7 @@ import com.example.data.SettingsRepository
 import com.example.solver.ArrowSolver
 import com.example.vision.BoardDiffTracker
 import com.example.vision.BoardVisionDetector
+import com.example.vision.ZeroFlickerTapTracker
 
 class ArrowGuideApplication : Application() {
 
@@ -18,6 +19,7 @@ class ArrowGuideApplication : Application() {
     val visionDetector: BoardVisionDetector by lazy { BoardVisionDetector() }
     val arrowSolver: ArrowSolver by lazy { ArrowSolver() }
     val diffTracker: BoardDiffTracker by lazy { BoardDiffTracker(arrowSolver) }
+    val tapTracker: ZeroFlickerTapTracker by lazy { ZeroFlickerTapTracker(arrowSolver) }
 
     override fun onCreate() {
         super.onCreate()

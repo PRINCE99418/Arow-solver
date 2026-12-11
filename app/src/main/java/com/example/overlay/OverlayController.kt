@@ -2,6 +2,7 @@ package com.example.overlay
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
@@ -15,22 +16,30 @@ import com.example.vision.DetectedBoard
 /**
  * Safely manages the two WindowManager overlays:
  * 1. Full-screen touch-passthrough [HighlightOverlayView] (FLAG_NOT_TOUCHABLE)
- * 2. Draggable [FloatingBubbleView] with quick controls
+ * 2. Draggable [FloatingBubbleView] with quick controls & Pause/Hide toggle
  */
 class OverlayController(
     private val context: Context,
     private val onScanClick: () -> Unit,
-    private val onNextMoveClick: () -> Unit,
+    private val onTogglePauseOverlayClick: () -> Unit,
     private val onShowSafeClick: () -> Unit,
+    private val onNextMoveClick: () -> Unit,
+    private val onBestUnblockerClick: () -> Unit,
+    private val onChainPreviewClick: () -> Unit,
     private val onFullSolutionClick: () -> Unit,
+    private val onToggleExitPathsClick: () -> Unit,
     private val onToggleAutoScanClick: () -> Unit,
-    private val onCloseClick: () -> Unit
+    private val onToggleAutoTapClick: () -> Unit,
+    private val onQuickColorClick: () -> Unit,
+    private val onCloseClick: () -> Unit,
+    private val onPhysicalTouchOutside: () -> Unit = {}
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
     private var highlightView: HighlightOverlayView? = null
     private var bubbleView: FloatingBubbleView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
+    private var isPaused: Boolean = false
 
     private var screenW = context.resources.displayMetrics.widthPixels
     private var screenH = context.resources.displayMetrics.heightPixels
@@ -40,7 +49,6 @@ class OverlayController(
         if (realWidthPx > 0) screenW = realWidthPx
         if (realHeightPx > 0) screenH = realHeightPx
 
-        // 1. Add full-screen transparent highlight overlay FIRST (so bubble stays above it).
         if (highlightView == null) {
             val hView = HighlightOverlayView(context)
             val hParams = WindowManager.LayoutParams(
@@ -67,7 +75,6 @@ class OverlayController(
             if (!added) return false
         }
 
-        // 2. Add draggable floating bubble above the highlight layer.
         if (bubbleView == null) {
             val density = context.resources.displayMetrics.density
             val params = WindowManager.LayoutParams(
@@ -75,35 +82,43 @@ class OverlayController(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = (16 * density).toInt()
-                y = (screenH * 0.28f).toInt()
+                x = (12 * density).toInt()
+                y = (screenH * 0.24f).toInt()
             }
 
             val bView = FloatingBubbleView(
                 context = context,
                 onDragBy = { dx, dy ->
                     val p = bubbleParams ?: return@FloatingBubbleView
-                    p.x = (p.x + dx).coerceIn(0, (screenW - (60 * density).toInt()).coerceAtLeast(0))
-                    p.y = (p.y + dy).coerceIn((32 * density).toInt(), (screenH - (96 * density).toInt()).coerceAtLeast(100))
+                    p.x = (p.x + dx).coerceIn(0, (screenW - (56 * density).toInt()).coerceAtLeast(0))
+                    p.y = (p.y + dy).coerceIn((28 * density).toInt(), (screenH - (96 * density).toInt()).coerceAtLeast(100))
                     runCatching { windowManager.updateViewLayout(bubbleView, p) }
                 },
                 onDragFinished = {
                     val p = bubbleParams ?: return@FloatingBubbleView
-                    val margin = (12 * density).toInt()
-                    val snapRight = (screenW - (68 * density).toInt()).coerceAtLeast(margin)
-                    p.x = if (p.x + (28 * density) < screenW / 2f) margin else snapRight
+                    val margin = (10 * density).toInt()
+                    val snapRight = (screenW - (62 * density).toInt()).coerceAtLeast(margin)
+                    p.x = if (p.x + (26 * density) < screenW / 2f) margin else snapRight
                     runCatching { windowManager.updateViewLayout(bubbleView, p) }
                 },
                 onScanClick = onScanClick,
-                onNextMoveClick = onNextMoveClick,
+                onTogglePauseOverlayClick = onTogglePauseOverlayClick,
                 onShowSafeClick = onShowSafeClick,
+                onNextMoveClick = onNextMoveClick,
+                onBestUnblockerClick = onBestUnblockerClick,
+                onChainPreviewClick = onChainPreviewClick,
                 onFullSolutionClick = onFullSolutionClick,
+                onToggleExitPathsClick = onToggleExitPathsClick,
                 onToggleAutoScanClick = onToggleAutoScanClick,
-                onCloseClick = onCloseClick
+                onToggleAutoTapClick = onToggleAutoTapClick,
+                onQuickColorClick = onQuickColorClick,
+                onCloseClick = onCloseClick,
+                onPhysicalTouchOutside = onPhysicalTouchOutside
             )
 
             val added = runCatching {
@@ -121,13 +136,38 @@ class OverlayController(
     }
 
     /**
-     * Temporarily hides our own overlays during a MediaProjection capture frame so
-     * highlight strokes never interfere with board computer vision.
+     * Temporarily hides ONLY the highlight layer during an explicit full re-scan.
+     * NEVER hides the floating menu bubble, completely eliminating menu flicker!
      */
-    fun setTemporarilyHiddenForCapture(hidden: Boolean) {
-        val vis = if (hidden) View.INVISIBLE else View.VISIBLE
-        highlightView?.visibility = vis
-        bubbleView?.visibility = vis
+    fun setHighlightTemporarilyHiddenForCleanScan(hidden: Boolean) {
+        highlightView?.visibility = when {
+            hidden || isPaused -> View.GONE
+            else -> View.VISIBLE
+        }
+    }
+
+    fun setOverlayPaused(paused: Boolean) {
+        isPaused = paused
+        highlightView?.visibility = if (paused) View.GONE else View.VISIBLE
+    }
+
+    fun collapseMenu() {
+        bubbleView?.collapsePanel()
+    }
+
+    fun getHighlightedPrimaryIds(): Set<Int> = highlightView?.getHighlightedPrimaryIds().orEmpty()
+    fun getHighlightedSecondaryIds(): Set<Int> = highlightView?.getHighlightedSecondaryIds().orEmpty()
+
+    /**
+     * Returns the current screen bounds of the floating bubble / expanded menu so the zero-flicker
+     * tap tracker skips pixels underneath the menu.
+     */
+    fun getBubbleScreenRect(): Rect? {
+        val view = bubbleView ?: return null
+        if (view.visibility != View.VISIBLE || view.width <= 0 || view.height <= 0) return null
+        val loc = IntArray(2)
+        view.getLocationOnScreen(loc)
+        return Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height)
     }
 
     fun updateVisuals(
@@ -135,13 +175,18 @@ class OverlayController(
         solveResult: SolveResult?,
         mode: HighlightMode,
         isAutoScan: Boolean,
+        isAutoTap: Boolean,
+        isOverlayPaused: Boolean,
         isScanning: Boolean,
         settings: AppSettings,
         realWidthPx: Int,
         realHeightPx: Int
     ) {
+        isPaused = isOverlayPaused
         if (realWidthPx > 0) screenW = realWidthPx
         if (realHeightPx > 0) screenH = realHeightPx
+
+        highlightView?.visibility = if (isOverlayPaused) View.GONE else View.VISIBLE
         highlightView?.updateOverlayState(
             detected = detectedBoard,
             result = solveResult,
@@ -150,10 +195,22 @@ class OverlayController(
             realScreenW = screenW,
             realScreenH = screenH
         )
+
+        val safeCount = when (solveResult) {
+            is SolveResult.Solved -> solveResult.freeNow.size
+            is SolveResult.NoSolution -> solveResult.freeNow.size
+            else -> 0
+        }
+        val remainingCount = detectedBoard?.board?.arrows?.size ?: 0
+
         bubbleView?.updateState(
             mode = mode,
             isAutoScan = isAutoScan,
+            isAutoTap = isAutoTap,
+            isPaused = isOverlayPaused,
             scanning = isScanning,
+            safeArrowCount = safeCount,
+            totalRemainingCount = remainingCount,
             settings = settings
         )
     }

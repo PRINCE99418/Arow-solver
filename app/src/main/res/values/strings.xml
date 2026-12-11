@@ -5,4 +5,5 @@
     <string name="notification_title">Arrow Guide Active</string>
     <string name="notification_text">Floating assistant ready. Tap the bubble over Arrow Puzzle to scan.</string>
     <string name="notification_action_stop">Stop Guide</string>
+    <string name="accessibility_auto_tap_description">Optional Safe Auto-Tap: taps only verified highlighted safe arrows in Arrow Puzzle when you turn Auto-Tap ON from the floating menu.</string>
 </resources>

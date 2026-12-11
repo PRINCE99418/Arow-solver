@@ -148,7 +148,7 @@ private fun ArrowGuideRoot(
             composable(Routes.HOME) {
                 HomeScreen(
                     copy = copy,
-                    language = settings.language,
+                    settings = settings,
                     permissions = permissions,
                     session = session,
                     onToggleLanguage = viewModel::toggleLanguageQuick,
@@ -167,6 +167,7 @@ private fun ArrowGuideRoot(
                             PermissionHelpers.openAppDetailsSettings(context)
                         }
                     },
+                    onGrantAutoTap = { PermissionHelpers.openAccessibilitySettings(context) },
                     onOpenCalibration = { navController.navigate(Routes.CALIBRATION) },
                     onOpenDebug = { navController.navigate(Routes.DEBUG) },
                     onOpenSettings = { navController.navigate(Routes.SETTINGS) },
@@ -200,10 +201,13 @@ private fun ArrowGuideRoot(
                     onLanguageChange = viewModel::setLanguage,
                     onDefaultModeChange = viewModel::setDefaultHighlightMode,
                     onColorPresetChange = viewModel::setHighlightColor,
+                    onCustomColorChange = viewModel::setCustomHighlightColor,
                     onGlowChange = viewModel::setGlowIntensity,
                     onScanIntervalChange = viewModel::setScanIntervalMs,
+                    onAutoTapDelayChange = viewModel::setAutoTapDelayMs,
                     onShowStepNumbersChange = viewModel::setShowStepNumbers,
                     onShowBlockedOutlinesChange = viewModel::setShowBlockedOutlines,
+                    onShowExitPathsChange = viewModel::setShowExitPaths,
                     onDarkThemeChange = viewModel::setDarkTheme,
                     onBack = { navController.popBackStack() }
                 )

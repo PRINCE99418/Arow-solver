@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.example.autotap.ArrowAutoTapService
 
 object PermissionHelpers {
 
@@ -25,6 +26,26 @@ object PermissionHelpers {
         } else {
             true
         }
+    }
+
+    fun isAutoTapServiceEnabled(context: Context): Boolean {
+        if (ArrowAutoTapService.isConnected()) return true
+        val enabledServices = runCatching {
+            Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            )
+        }.getOrNull().orEmpty()
+        val expectedComponent = ComponentName(context, ArrowAutoTapService::class.java).flattenToString()
+        val shortComponent = "${context.packageName}/${ArrowAutoTapService::class.java.name}"
+        return enabledServices.contains(expectedComponent, ignoreCase = true) ||
+            enabledServices.contains(shortComponent, ignoreCase = true)
+    }
+
+    fun openAccessibilitySettings(context: Context) {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        safeStartActivity(context, intent) { openAppDetailsSettings(context) }
     }
 
     fun isMiuiOrXiaomiDevice(): Boolean {

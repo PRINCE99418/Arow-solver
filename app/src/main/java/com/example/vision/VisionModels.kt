@@ -28,7 +28,9 @@ data class DetectedArrowVisual(
     val polylineInBitmap: List<Point2D>,
     val colorArgb: Int,
     val confidence: Float,
-    val pixelCount: Int = 0
+    val pixelCount: Int = 0,
+    /** Fast sampled interior core pixels (encoded as wy * maskWidth + wx) for sub-millisecond zero-flicker tap tracking. */
+    val sampledCoreMaskIndices: IntArray = IntArray(0)
 )
 
 /**
@@ -37,6 +39,7 @@ data class DetectedArrowVisual(
  * - Pixel-exact blocker graph [blockersById] from lane-centered ray casting
  * - Exact pixel-ID segmentation mask ([maskWidth], [maskHeight], [compIdMask], [maskCropRectBitmap])
  *   used by HighlightOverlayView to trace and recolor each safe arrow's exact shape with zero circles/boxes!
+ * - Detected [bgColorArgb] so ZeroFlickerTapTracker detects tapped arrows without ever hiding the overlay!
  */
 data class DetectedBoard(
     val board: BoardState,
@@ -52,7 +55,8 @@ data class DetectedBoard(
     val maskHeight: Int = 0,
     val maskCropRectBitmap: Rect2D = boardRectBitmap,
     val compIdMask: IntArray = IntArray(0),
-    val estimatedStrokeWidthPx: Float = 5f
+    val estimatedStrokeWidthPx: Float = 5f,
+    val bgColorArgb: Int = 0xFFFFFFFF.toInt()
 )
 
 sealed class DetectionOutcome {

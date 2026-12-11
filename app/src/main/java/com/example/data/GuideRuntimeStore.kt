@@ -12,6 +12,8 @@ data class GuideSessionState(
     val isServiceRunning: Boolean = false,
     val hasMediaProjectionToken: Boolean = false,
     val isAutoScanEnabled: Boolean = false,
+    val isAutoTapEnabled: Boolean = false,
+    val isOverlayPaused: Boolean = false,
     val isScanning: Boolean = false,
     val activeMode: HighlightMode = HighlightMode.SHOW_ALL_SAFE,
     val lastCapturedBitmap: Bitmap? = null,
@@ -45,6 +47,8 @@ class GuideRuntimeStore {
                 isServiceRunning = running,
                 hasMediaProjectionToken = if (!running) false else it.hasMediaProjectionToken,
                 isAutoScanEnabled = if (!running) false else it.isAutoScanEnabled,
+                isAutoTapEnabled = if (!running) false else it.isAutoTapEnabled,
+                isOverlayPaused = if (!running) false else it.isOverlayPaused,
                 isScanning = if (!running) false else it.isScanning
             )
         }
@@ -56,6 +60,19 @@ class GuideRuntimeStore {
 
     fun setAutoScanEnabled(enabled: Boolean) {
         _state.update { it.copy(isAutoScanEnabled = enabled) }
+    }
+
+    fun setAutoTapEnabled(enabled: Boolean) {
+        _state.update { it.copy(isAutoTapEnabled = enabled) }
+    }
+
+    fun setOverlayPaused(paused: Boolean) {
+        _state.update {
+            it.copy(
+                isOverlayPaused = paused,
+                isAutoTapEnabled = if (paused) false else it.isAutoTapEnabled
+            )
+        }
     }
 
     fun setScanning(scanning: Boolean) {
