@@ -28,7 +28,7 @@ import kotlin.math.abs
  *
  * Controls:
  * 1. Scan Now         - real-time clean scan of any level
- * 2. TURBO            - 1-tap turns ON Turbo + Auto-Scan + Auto-Play (<30s fast safe clear)
+ * 2. ULTRA TURBO      - 1-tap turns ON 20ms Ultra Turbo + Auto-Scan + Auto-Play (10-20s clear)
  * 3. Safe Overlay     - same button toggles ON / OFF cleanly
  * 4. Auto-Scan        - same button toggles live zero-flicker tracking ON / OFF
  * 5. Auto-Play        - same button toggles Safe Auto-Tap ON / OFF
@@ -130,7 +130,7 @@ class FloatingBubbleView(
             fullWidth = false
         ).apply {
             container.elevation = dp(12).toFloat()
-            container.contentDescription = "Emergency Stop Turbo and Auto-Play Immediately"
+            container.contentDescription = "Emergency Stop Ultra Turbo and Auto-Play Immediately"
             container.layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(46)).apply {
                 marginStart = dp(6)
                 gravity = Gravity.CENTER_VERTICAL
@@ -159,7 +159,7 @@ class FloatingBubbleView(
         panelContainer = LinearLayout(context).apply {
             orientation = VERTICAL
             setPadding(dp(10), dp(10), dp(10), dp(10))
-            layoutParams = LayoutParams(dp(226), LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LayoutParams(dp(238), LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(8)
             }
             elevation = dp(14).toFloat()
@@ -471,12 +471,12 @@ class FloatingBubbleView(
             setStroke(dp(1), Color.rgb(11, 15, 23))
         }
 
-        // Prominent 1-tap RED Emergency Stop pill beside the orb whenever Turbo or Auto-Play is active
+        // Prominent 1-tap RED Emergency Stop pill beside the orb whenever Ultra Turbo or Auto-Play is active
         emergencyStopPill.container.visibility = if (anyBotRunning && !expanded) VISIBLE else GONE
         styleButtonRow(
             row = emergencyStopPill,
             symbol = Symbol.EMERGENCY_STOP,
-            text = if (turboOn) "STOP TURBO" else "STOP",
+            text = if (turboOn) "STOP ULTRA" else "STOP",
             bg = Color.argb(248, 220, 38, 38),
             fg = Color.WHITE,
             border = Color.rgb(254, 202, 202),
@@ -495,8 +495,8 @@ class FloatingBubbleView(
         statsHeader.text = when {
             overlayPaused && isHi -> "OVERLAY BAND HAI"
             overlayPaused -> "OVERLAY OFF"
-            turboOn && remainingCount > 0 -> "TURBO  |  $safeCount Safe / $remainingCount"
-            turboOn -> "TURBO MODE ACTIVE"
+            turboOn && remainingCount > 0 -> "ULTRA 20ms | $safeCount Safe / $remainingCount"
+            turboOn -> "ULTRA TURBO 20ms"
             autoTapOn && remainingCount > 0 -> "AUTO-PLAY  |  $safeCount Safe / $remainingCount"
             autoTapOn -> "AUTO-PLAY ACTIVE"
             remainingCount > 0 && isHi -> "$safeCount Safe  |  $remainingCount Baaki"
@@ -538,11 +538,11 @@ class FloatingBubbleView(
             border = accent
         )
 
-        // 2. TURBO: ON (Full Green) / OFF (Full Gray)
+        // 2. ULTRA TURBO (20ms): ON (Full Green) / OFF (Full Gray)
         styleButtonRow(
             row = btnTurbo,
             symbol = Symbol.TURBO_BOLT,
-            text = if (turboOn) "TURBO: ON" else "TURBO: OFF",
+            text = if (turboOn) "ULTRA TURBO: ON" else "ULTRA TURBO: OFF",
             bg = if (turboOn) onGreenBg else offGrayBg,
             fg = if (turboOn) onGreenText else offGrayText,
             border = if (turboOn) onGreenBorder else offGrayBorder

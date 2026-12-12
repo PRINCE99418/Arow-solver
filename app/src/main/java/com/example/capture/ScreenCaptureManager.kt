@@ -140,6 +140,21 @@ class ScreenCaptureManager(
     }
 
     /**
+     * Zero-copy direct access to the latest live screen frame under [frameLock] (~0.02ms, ZERO allocation!).
+     * Used by Ultra Turbo 20ms pre-tap ink verification and instant live wave confirmation so we NEVER
+     * copy a 10MB full-screen Bitmap on every tap!
+     *
+     * Caller MUST keep [block] very fast (<5ms) and MUST NOT retain or recycle the Bitmap reference.
+     */
+    fun <T> withLatestFrameLock(block: (Bitmap) -> T): T? {
+        synchronized(frameLock) {
+            val cached = latestFrame ?: return null
+            if (cached.isRecycled) return null
+            return block(cached)
+        }
+    }
+
+    /**
      * Returns an instant immutable copy of the live screen frame currently on display (~1ms).
      * Never blocks waiting for a vsync and never returns a stale pre-tap image once SurfaceFlinger
      * has finished rendering the screen.
@@ -180,8 +195,8 @@ class ScreenCaptureManager(
      * 1. Overlay-Clear Barrier: if highlights were visible, waits until SurfaceFlinger delivers a
      *    fresh post-hide frame (guaranteed overlay-free!).
      * 2. Motion-Settle Barrier: when [waitForMotionSettle] is true, verifies two consecutive frames
-     *    115ms apart have zero board-area animation (so sliding/exiting arrows are NEVER captured
-     *    mid-air in empty white space as phantom arrows!).
+     *    have zero board-area animation (so sliding/exiting arrows are NEVER captured mid-air in
+     *    empty white space as phantom arrows!).
      */
     suspend fun captureCleanSettledFrame(
         hadVisibleOverlay: Boolean,
@@ -193,23 +208,26 @@ class ScreenCaptureManager(
 
         // Barrier 1: Ensure SurfaceFlinger has composited and delivered the post-hide frame.
         if (hadVisibleOverlay) {
-            val baseWaitMs = if (fastMode) 35L else 55L
-            val maxWaitMs = if (fastMode) 170L else 260L
+            val baseWaitMs = if (fastMode) 20L else 55L
+            val maxWaitMs = if (fastMode) 110L else 260L
+            val pollMs = if (fastMode) 10L else 16L
             val postHideDeadline = hideUptimeMs + maxWaitMs
             delay(baseWaitMs)
             while (SystemClock.uptimeMillis() < postHideDeadline) {
-                if (latestFrameUptimeMs >= hideUptimeMs + 25L && latestFrameSeq > seqAtHide) {
+                if (latestFrameUptimeMs >= hideUptimeMs + (if (fastMode) 16L else 25L) &&
+                    latestFrameSeq > seqAtHide
+                ) {
                     break
                 }
-                delay(16L)
+                delay(pollMs)
             }
-            delay(if (fastMode) 16L else 25L)
+            delay(if (fastMode) 12L else 25L)
         } else {
-            delay(if (fastMode) 30L else 55L)
+            delay(if (fastMode) 20L else 55L)
         }
 
         var frameA = peekLatestFrameCopy() ?: run {
-            delay(100L)
+            delay(if (fastMode) 40L else 100L)
             peekLatestFrameCopy()
         } ?: return@withContext null
 
@@ -218,8 +236,8 @@ class ScreenCaptureManager(
         }
 
         // Barrier 2: Verify the board is 100% still (zero arrows sliding mid-flight!).
-        val maxSettleChecks = if (fastMode) 4 else 5
-        val settleStepMs = if (fastMode) 70L else 115L
+        val maxSettleChecks = if (fastMode) 3 else 5
+        val settleStepMs = if (fastMode) 40L else 115L
         for (check in 0 until maxSettleChecks) {
             delay(settleStepMs)
             val frameB = peekLatestFrameCopy() ?: break

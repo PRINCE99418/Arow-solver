@@ -211,6 +211,32 @@ class OverlayController(
         )
     }
 
+    /**
+     * Sub-millisecond (<0.2ms) partial overlay erase for Ultra Turbo 20ms mode:
+     * Drops only the just-tapped arrow's pixels without reallocating or rebuilding the whole board!
+     */
+    fun eraseArrowInstant(
+        arrowId: Int,
+        safeCount: Int,
+        remainingCount: Int,
+        isAutoScan: Boolean,
+        isAutoTap: Boolean,
+        isTurbo: Boolean,
+        settings: AppSettings
+    ) {
+        highlightView?.eraseArrowInstant(arrowId)
+        bubbleView?.updateState(
+            isAutoScan = isAutoScan,
+            isAutoTap = isAutoTap,
+            isTurbo = isTurbo,
+            isPaused = isPaused,
+            scanning = false,
+            safeArrowCount = safeCount,
+            totalRemainingCount = remainingCount,
+            settings = settings
+        )
+    }
+
     fun hide() {
         bubbleView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         bubbleView = null

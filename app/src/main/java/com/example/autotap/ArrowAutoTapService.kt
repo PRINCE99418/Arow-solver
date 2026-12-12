@@ -65,7 +65,7 @@ class ArrowAutoTapService : AccessibilityService() {
          * Returns true if a synthetic tap is currently active or finished within the last [graceMs],
          * allowing [OverlayController] to distinguish genuine physical user touches from our own taps.
          */
-        fun isWithinSyntheticTapWindow(graceMs: Long = 90L): Boolean {
+        fun isWithinSyntheticTapWindow(graceMs: Long = 65L): Boolean {
             if (tapInFlight.get()) return true
             val now = SystemClock.uptimeMillis()
             return (now - lastSyntheticTapEndUptimeMs) <= graceMs ||
@@ -74,8 +74,8 @@ class ArrowAutoTapService : AccessibilityService() {
 
         /**
          * Dispatches ONE clean ultra-short non-continuing tap gesture at exact screen coordinates
-         * `(screenX, screenY)`. Uses 25ms by default and 18ms in Turbo Mode — always releasing
-         * InputDispatcher immediately so physical touchscreen NEVER freezes.
+         * `(screenX, screenY)`. Uses 25ms by default and 12ms in Ultra Turbo 20ms Mode — always
+         * releasing InputDispatcher immediately so physical touchscreen NEVER freezes.
          */
         suspend fun performSafeTap(
             screenX: Float,
@@ -87,7 +87,7 @@ class ArrowAutoTapService : AccessibilityService() {
             if (screenX < 2f || screenY < 2f) return false
             if (!tapInFlight.compareAndSet(false, true)) return false
 
-            val safeDuration = durationMs.coerceIn(16L, 45L)
+            val safeDuration = durationMs.coerceIn(10L, 45L)
 
             return try {
                 withContext(Dispatchers.Main.immediate) {
