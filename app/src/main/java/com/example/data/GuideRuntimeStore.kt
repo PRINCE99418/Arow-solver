@@ -13,6 +13,7 @@ data class GuideSessionState(
     val hasMediaProjectionToken: Boolean = false,
     val isAutoScanEnabled: Boolean = false,
     val isAutoTapEnabled: Boolean = false,
+    val isTurboModeEnabled: Boolean = false,
     val isOverlayPaused: Boolean = false,
     val isScanning: Boolean = false,
     val activeMode: HighlightMode = HighlightMode.SHOW_ALL_SAFE,
@@ -48,6 +49,7 @@ class GuideRuntimeStore {
                 hasMediaProjectionToken = if (!running) false else it.hasMediaProjectionToken,
                 isAutoScanEnabled = if (!running) false else it.isAutoScanEnabled,
                 isAutoTapEnabled = if (!running) false else it.isAutoTapEnabled,
+                isTurboModeEnabled = if (!running) false else it.isTurboModeEnabled,
                 isOverlayPaused = if (!running) false else it.isOverlayPaused,
                 isScanning = if (!running) false else it.isScanning
             )
@@ -66,11 +68,16 @@ class GuideRuntimeStore {
         _state.update { it.copy(isAutoTapEnabled = enabled) }
     }
 
+    fun setTurboModeEnabled(enabled: Boolean) {
+        _state.update { it.copy(isTurboModeEnabled = enabled) }
+    }
+
     fun setOverlayPaused(paused: Boolean) {
         _state.update {
             it.copy(
                 isOverlayPaused = paused,
-                isAutoTapEnabled = if (paused) false else it.isAutoTapEnabled
+                isAutoTapEnabled = if (paused) false else it.isAutoTapEnabled,
+                isTurboModeEnabled = if (paused) false else it.isTurboModeEnabled
             )
         }
     }

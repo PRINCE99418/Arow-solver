@@ -185,31 +185,31 @@ class ScreenCaptureManager(
      */
     suspend fun captureCleanSettledFrame(
         hadVisibleOverlay: Boolean,
-        waitForMotionSettle: Boolean = true
+        waitForMotionSettle: Boolean = true,
+        fastMode: Boolean = false
     ): Bitmap? = withContext(Dispatchers.Default) {
         val hideUptimeMs = SystemClock.uptimeMillis()
         val seqAtHide = latestFrameSeq
 
         // Barrier 1: Ensure SurfaceFlinger has composited and delivered the post-hide frame.
         if (hadVisibleOverlay) {
-            val postHideDeadline = hideUptimeMs + 260L
-            // Wait at least 55ms so SurfaceFlinger finishes removing the overlay window,
-            // then wait for a frame timestamped >= hideUptimeMs + 35ms (or seq advance).
-            delay(55L)
+            val baseWaitMs = if (fastMode) 35L else 55L
+            val maxWaitMs = if (fastMode) 170L else 260L
+            val postHideDeadline = hideUptimeMs + maxWaitMs
+            delay(baseWaitMs)
             while (SystemClock.uptimeMillis() < postHideDeadline) {
-                if (latestFrameUptimeMs >= hideUptimeMs + 35L && latestFrameSeq > seqAtHide) {
+                if (latestFrameUptimeMs >= hideUptimeMs + 25L && latestFrameSeq > seqAtHide) {
                     break
                 }
-                delay(20L)
+                delay(16L)
             }
-            // Extra 1-frame vsync guard to ensure no stale double-buffer frame remains.
-            delay(25L)
+            delay(if (fastMode) 16L else 25L)
         } else {
-            delay(55L)
+            delay(if (fastMode) 30L else 55L)
         }
 
         var frameA = peekLatestFrameCopy() ?: run {
-            delay(120L)
+            delay(100L)
             peekLatestFrameCopy()
         } ?: return@withContext null
 
@@ -218,9 +218,10 @@ class ScreenCaptureManager(
         }
 
         // Barrier 2: Verify the board is 100% still (zero arrows sliding mid-flight!).
-        val maxSettleChecks = 5
+        val maxSettleChecks = if (fastMode) 4 else 5
+        val settleStepMs = if (fastMode) 70L else 115L
         for (check in 0 until maxSettleChecks) {
-            delay(115L)
+            delay(settleStepMs)
             val frameB = peekLatestFrameCopy() ?: break
             val movingSamples = countMovingBoardSamples(frameA, frameB)
             if (movingSamples <= 8) {

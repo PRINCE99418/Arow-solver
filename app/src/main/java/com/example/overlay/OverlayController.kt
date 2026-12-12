@@ -16,14 +16,16 @@ import com.example.vision.DetectedBoard
 /**
  * Safely manages the two WindowManager overlays:
  * 1. Full-screen touch-passthrough [HighlightOverlayView] (FLAG_NOT_TOUCHABLE)
- * 2. Draggable [FloatingBubbleView] with 4 clean ON/OFF controls
+ * 2. Draggable [FloatingBubbleView] with TURBO, clean Gray/Green toggles, and Emergency Stop
  */
 class OverlayController(
     private val context: Context,
     private val onScanClick: () -> Unit,
+    private val onToggleTurboClick: () -> Unit,
     private val onToggleOverlayClick: () -> Unit,
     private val onToggleAutoScanClick: () -> Unit,
     private val onToggleAutoTapClick: () -> Unit,
+    private val onEmergencyStopClick: () -> Unit,
     private val onQuickColorClick: () -> Unit,
     private val onCloseClick: () -> Unit,
     private val onPhysicalTouchOutside: () -> Unit = {}
@@ -101,9 +103,11 @@ class OverlayController(
                     runCatching { windowManager.updateViewLayout(bubbleView, p) }
                 },
                 onScanClick = onScanClick,
+                onToggleTurboClick = onToggleTurboClick,
                 onToggleOverlayClick = onToggleOverlayClick,
                 onToggleAutoScanClick = onToggleAutoScanClick,
                 onToggleAutoTapClick = onToggleAutoTapClick,
+                onEmergencyStopClick = onEmergencyStopClick,
                 onQuickColorClick = onQuickColorClick,
                 onCloseClick = onCloseClick,
                 onPhysicalTouchOutside = onPhysicalTouchOutside
@@ -167,6 +171,7 @@ class OverlayController(
         mode: HighlightMode,
         isAutoScan: Boolean,
         isAutoTap: Boolean,
+        isTurbo: Boolean,
         isOverlayPaused: Boolean,
         isScanning: Boolean,
         settings: AppSettings,
@@ -197,6 +202,7 @@ class OverlayController(
         bubbleView?.updateState(
             isAutoScan = isAutoScan,
             isAutoTap = isAutoTap,
+            isTurbo = isTurbo,
             isPaused = isOverlayPaused,
             scanning = isScanning,
             safeArrowCount = safeCount,

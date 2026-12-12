@@ -73,14 +73,21 @@ class ArrowAutoTapService : AccessibilityService() {
         }
 
         /**
-         * Dispatches ONE clean 25ms non-continuing tap gesture at exact screen coordinates `(screenX, screenY)`.
-         * Returns `true` only if Android confirmed the gesture completed cleanly.
+         * Dispatches ONE clean ultra-short non-continuing tap gesture at exact screen coordinates
+         * `(screenX, screenY)`. Uses 25ms by default and 18ms in Turbo Mode — always releasing
+         * InputDispatcher immediately so physical touchscreen NEVER freezes.
          */
-        suspend fun performSafeTap(screenX: Float, screenY: Float): Boolean {
+        suspend fun performSafeTap(
+            screenX: Float,
+            screenY: Float,
+            durationMs: Long = SYNTHETIC_TAP_DURATION_MS
+        ): Boolean {
             val service = activeInstance ?: return false
             if (!tapsArmed.get()) return false
             if (screenX < 2f || screenY < 2f) return false
             if (!tapInFlight.compareAndSet(false, true)) return false
+
+            val safeDuration = durationMs.coerceIn(16L, 45L)
 
             return try {
                 withContext(Dispatchers.Main.immediate) {
@@ -89,11 +96,11 @@ class ArrowAutoTapService : AccessibilityService() {
 
                     val result = CompletableDeferred<Boolean>()
                     val tapPath = Path().apply { moveTo(screenX, screenY) }
-                    // Ultra-short 25ms non-continuing stroke so physical touchscreen NEVER freezes!
+                    // Ultra-short non-continuing stroke so physical touchscreen NEVER freezes!
                     val stroke = GestureDescription.StrokeDescription(
                         tapPath,
                         0L,
-                        SYNTHETIC_TAP_DURATION_MS
+                        safeDuration
                     )
                     val gesture = GestureDescription.Builder()
                         .addStroke(stroke)

@@ -416,7 +416,7 @@ class HighlightOverlayView(context: Context) : View(context) {
                 val targetId = bestUnblockerId ?: return
                 val visual = board.visuals[targetId] ?: return
                 val head = mapper.mapPoint(visual.headCenterInBitmap)
-                val label = if (bestUnblockerCount > 0) "+$bestUnblockerCount" else "★"
+                val label = if (bestUnblockerCount > 0) "+$bestUnblockerCount" else "KEY"
                 drawPillBadge(canvas, head.x, head.y - dp(12f), label, baseColor)
             }
 
