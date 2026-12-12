@@ -9,8 +9,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
@@ -421,9 +425,13 @@ class GuideForegroundService : Service() {
                 // Respect recent physical user touch (e.g. pinch-zoom or drag) before scanning
                 if (!waitForPhysicalTouchYield()) break
 
-                // 1. Fresh REAL-TIME clean scan of the live screen for this wave!
+                // 1. Fresh REAL-TIME clean & motion-settled scan of the live screen for this wave!
                 val waveStartUptimeMs = SystemClock.uptimeMillis()
-                performCleanFullScan(isAutoScan = true, collapseMenuIfOpen = true)
+                performCleanFullScan(
+                    isAutoScan = true,
+                    collapseMenuIfOpen = true,
+                    waitForMotionSettle = true
+                )
 
                 if (!isActive || !app.runtimeStore.state.value.isAutoTapEnabled) break
 
@@ -506,6 +514,23 @@ class GuideForegroundService : Service() {
 
                     if (!ArrowAutoTapService.isTapsArmed()) break
 
+                    // Live Pre-Tap Ink Verification: inspect the ACTUAL live screen pixels right now!
+                    // If the target coordinate is empty space (phantom arrow), NEVER click — abort
+                    // immediately and re-scan the settled board!
+                    val targetVisual = liveBoard.visuals[target.arrowId]
+                    val arrowStillOnLiveScreen = verifyLiveArrowPresentBeforeTap(
+                        screenX = target.screenX,
+                        screenY = target.screenY,
+                        expectedArrowColorArgb = targetVisual?.colorArgb ?: Color.rgb(16, 30, 58),
+                        bgColorArgb = liveBoard.bgColorArgb
+                    )
+                    if (!arrowStillOnLiveScreen) {
+                        visuallyDropTappedArrowOnly(target.arrowId)
+                        tappedInWave.add(target.arrowId)
+                        // Board state drifted or arrow already exited — immediately re-scan cleanly!
+                        break
+                    }
+
                     // 3. Dispatch ONE crisp 25ms verified non-blocking tap gesture
                     val tapped = ArrowAutoTapService.performSafeTap(target.screenX, target.screenY)
                     if (!tapped) {
@@ -529,6 +554,11 @@ class GuideForegroundService : Service() {
                 }
 
                 if (tapsDoneThisWave == 0) {
+                    // If we aborted due to a drifted/already-gone arrow, give one clean re-scan before stopping
+                    if (tappedInWave.isNotEmpty()) {
+                        delay(220L)
+                        continue
+                    }
                     stopAutoTap(
                         hinglishToast = "Safe target clear nahi mila — bubble side mein drag karo.",
                         englishToast = "No unobstructed safe arrow found — move bubble aside & retry."
@@ -536,9 +566,86 @@ class GuideForegroundService : Service() {
                     break
                 }
 
-                // Short settle beat so the last tapped arrow finishes sliding off before next clean wave scan
-                delay(200L)
+                // Wait for the last tapped arrow's slide-out animation to clear before next settled wave scan
+                delay(260L)
             }
+        }
+    }
+
+    /**
+     * Live 0ms pre-tap safety check: peeks the actual live screen frame and verifies a 7x7 pixel
+     * window around `(screenX, screenY)` truly contains arrow ink (either raw arrow or arrow under
+     * our translucent highlight) — NEVER empty background!
+     */
+    private fun verifyLiveArrowPresentBeforeTap(
+        screenX: Float,
+        screenY: Float,
+        expectedArrowColorArgb: Int,
+        bgColorArgb: Int
+    ): Boolean {
+        val frame = captureManager.peekLatestFrameCopy() ?: return true
+        try {
+            val w = frame.width
+            val h = frame.height
+            if (w <= 0 || h <= 0) return true
+
+            val bx = (screenX * w / captureManager.realWidthPx.coerceAtLeast(1)).roundToInt().coerceIn(0, w - 1)
+            val by = (screenY * h / captureManager.realHeightPx.coerceAtLeast(1)).roundToInt().coerceIn(0, h - 1)
+
+            val overlayColor = currentSettings.activeHighlightColorInt
+            val alpha = ZeroFlickerTapTracker.PRIMARY_OVERLAY_ALPHA
+            val inv = 1f - alpha
+
+            val ovR = (overlayColor shr 16) and 0xFF
+            val ovG = (overlayColor shr 8) and 0xFF
+            val ovB = overlayColor and 0xFF
+
+            val arrR = (expectedArrowColorArgb shr 16) and 0xFF
+            val arrG = (expectedArrowColorArgb shr 8) and 0xFF
+            val arrB = expectedArrowColorArgb and 0xFF
+
+            val bgR = (bgColorArgb shr 16) and 0xFF
+            val bgG = (bgColorArgb shr 8) and 0xFF
+            val bgB = bgColorArgb and 0xFF
+
+            val blendedArrR = (ovR * alpha + arrR * inv).roundToInt().coerceIn(0, 255)
+            val blendedArrG = (ovG * alpha + arrG * inv).roundToInt().coerceIn(0, 255)
+            val blendedArrB = (ovB * alpha + arrB * inv).roundToInt().coerceIn(0, 255)
+
+            val blendedBgR = (ovR * alpha + bgR * inv).roundToInt().coerceIn(0, 255)
+            val blendedBgG = (ovG * alpha + bgG * inv).roundToInt().coerceIn(0, 255)
+            val blendedBgB = (ovB * alpha + bgB * inv).roundToInt().coerceIn(0, 255)
+
+            val minX = (bx - 3).coerceAtLeast(0)
+            val maxX = (bx + 3).coerceAtMost(w - 1)
+            val minY = (by - 3).coerceAtLeast(0)
+            val maxY = (by + 3).coerceAtMost(h - 1)
+
+            var inkPixels = 0
+            for (y in minY..maxY) {
+                for (x in minX..maxX) {
+                    val px = frame.getPixel(x, y)
+                    val r = (px shr 16) and 0xFF
+                    val g = (px shr 8) and 0xFF
+                    val b = px and 0xFF
+
+                    val distRawArr = abs(r - arrR) + abs(g - arrG) + abs(b - arrB)
+                    val distBlendArr = abs(r - blendedArrR) + abs(g - blendedArrG) + abs(b - blendedArrB)
+                    val distPresent = min(distRawArr, distBlendArr)
+
+                    val distRawBg = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
+                    val distBlendBg = abs(r - blendedBgR) + abs(g - blendedBgG) + abs(b - blendedBgB)
+                    val distEmpty = min(distRawBg, distBlendBg)
+
+                    if (distPresent < distEmpty * 0.85f && distPresent < 160) {
+                        inkPixels++
+                        if (inkPixels >= 2) return true
+                    }
+                }
+            }
+            return false
+        } finally {
+            frame.recycle()
         }
     }
 
@@ -691,13 +798,18 @@ class GuideForegroundService : Service() {
     private fun triggerCleanScan() {
         serviceScope.launch {
             app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
-            performCleanFullScan(isAutoScan = false, collapseMenuIfOpen = true)
+            performCleanFullScan(
+                isAutoScan = false,
+                collapseMenuIfOpen = true,
+                waitForMotionSettle = true
+            )
         }
     }
 
     private suspend fun performCleanFullScan(
         isAutoScan: Boolean,
-        collapseMenuIfOpen: Boolean
+        collapseMenuIfOpen: Boolean,
+        waitForMotionSettle: Boolean = true
     ) {
         if (!scanMutex.tryLock()) return
         try {
@@ -711,12 +823,16 @@ class GuideForegroundService : Service() {
                 pushVisualStateToOverlay()
             }
 
-            // Hide ONLY the highlight canvas briefly & flush stale buffered frames so old highlights
-            // are NEVER baked into the new capture; NEVER hide the corner orb (zero menu flicker)!
+            // Hide ONLY the highlight canvas & wait for BOTH the overlay-clear barrier AND
+            // motion-settle barrier so stale frames, old highlights, and mid-flight sliding arrows
+            // NEVER produce phantom overlays on empty space!
+            val hadVisibleHighlights = !app.runtimeStore.state.value.isOverlayPaused &&
+                overlayController.hasVisibleHighlights()
             overlayController.setHighlightTemporarilyHiddenForCleanScan(true)
-            captureManager.flushPendingFrames()
-            delay(95L)
-            val bitmap = captureManager.captureFrame(requireFreshFrame = true)
+            val bitmap = captureManager.captureCleanSettledFrame(
+                hadVisibleOverlay = hadVisibleHighlights,
+                waitForMotionSettle = waitForMotionSettle
+            )
             overlayController.setHighlightTemporarilyHiddenForCleanScan(false)
 
             if (bitmap == null) {
@@ -737,7 +853,8 @@ class GuideForegroundService : Service() {
                 app.visionDetector.detect(
                     bitmap = bitmap,
                     calibration = calibration,
-                    excludeRectBitmap = excludeBubbleRect2D
+                    excludeRectBitmap = excludeBubbleRect2D,
+                    ignoreOverlayColorArgb = currentSettings.activeHighlightColorInt
                 )
             }
             val durationMs = System.currentTimeMillis() - startTime

@@ -97,4 +97,52 @@ class RealLevel44VisionTest {
         }
         assertEquals("Expected all 3 red blocked arrows detected as blocked", 3, redArrowCount)
     }
+
+    @Test
+    fun detectLevel44_rejectsTranslucentGhostOverlayPaintedOnEmptyWhiteSpace() {
+        val candidates = listOf(
+            File("public/assets/aistudio/Screenshot_2026-12-11-18-11-47-987_com.easybrain.arrow.puzzle.game_a37ea3cf.jpg"),
+            File("../public/assets/aistudio/Screenshot_2026-12-11-18-11-47-987_com.easybrain.arrow.puzzle.game_a37ea3cf.jpg")
+        )
+        val imgFile = candidates.firstOrNull { it.exists() } ?: return
+
+        val buffered = ImageIO.read(imgFile)
+        val w = buffered.width
+        val h = buffered.height
+        val pixels = IntArray(w * h)
+        buffered.getRGB(0, 0, w, h, pixels, 0, w)
+
+        // Paint a synthetic translucent green highlight ghost (alpha 0.72 over white) in EMPTY space
+        // on the top-right empty area (x=760..860, y=560..566 + arrowhead) where NO real arrow exists!
+        val overlayGreen = 0xFF00E676.toInt()
+        val ghostOverWhite = ZeroFlickerTapTracker().blendOver(overlayGreen, 0xFFFFFFFF.toInt(), 0.72f)
+        for (y in 560..566) {
+            for (x in 760..860) {
+                pixels[y * w + x] = ghostOverWhite
+            }
+        }
+        for (dy in -10..10) {
+            val half = 10 - kotlin.math.abs(dy)
+            for (dx in 0..half) {
+                pixels[(563 + dy) * w + (852 + dx)] = ghostOverWhite
+            }
+        }
+
+        val outcome = PixelBufferAnalyzer().analyze(
+            fullPixels = pixels,
+            bmpW = w,
+            bmpH = h,
+            calibration = null,
+            ignoreOverlayColorArgb = overlayGreen
+        )
+        assertTrue("Expected board found, got $outcome", outcome is DetectionOutcome.Found)
+        val detected = (outcome as DetectionOutcome.Found).detectedBoard
+
+        // Ghost overlay on empty white space MUST be 100% rejected -> STILL exact 104 real arrows!
+        assertEquals(
+            "Ghost overlay on empty white space must be rejected (expected 104, not 105)",
+            104,
+            detected.board.arrows.size
+        )
+    }
 }

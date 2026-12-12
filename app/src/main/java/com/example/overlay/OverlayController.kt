@@ -147,6 +147,7 @@ class OverlayController(
 
     fun getHighlightedPrimaryIds(): Set<Int> = highlightView?.getHighlightedPrimaryIds().orEmpty()
     fun getHighlightedSecondaryIds(): Set<Int> = highlightView?.getHighlightedSecondaryIds().orEmpty()
+    fun hasVisibleHighlights(): Boolean = highlightView?.hasVisibleHighlights() == true
 
     /**
      * Returns the current screen bounds of the floating bubble / expanded menu so BOTH

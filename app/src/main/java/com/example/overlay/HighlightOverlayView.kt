@@ -111,6 +111,8 @@ class HighlightOverlayView(context: Context) : View(context) {
 
     fun getHighlightedPrimaryIds(): Set<Int> = activePrimaryIds
     fun getHighlightedSecondaryIds(): Set<Int> = activeSecondaryIds
+    fun hasVisibleHighlights(): Boolean =
+        visibility == VISIBLE && (primaryRecolorBitmap != null || secondaryRecolorBitmap != null)
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()

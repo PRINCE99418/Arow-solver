@@ -12,7 +12,8 @@ class BoardVisionDetector(
     fun detect(
         bitmap: Bitmap,
         calibration: CalibrationProfile?,
-        excludeRectBitmap: Rect2D? = null
+        excludeRectBitmap: Rect2D? = null,
+        ignoreOverlayColorArgb: Int? = null
     ): DetectionOutcome {
         val w = bitmap.width
         val h = bitmap.height
@@ -26,7 +27,8 @@ class BoardVisionDetector(
             bmpW = w,
             bmpH = h,
             calibration = calibration,
-            excludeRectBitmap = excludeRectBitmap
+            excludeRectBitmap = excludeRectBitmap,
+            ignoreOverlayColorArgb = ignoreOverlayColorArgb
         )
     }
 }

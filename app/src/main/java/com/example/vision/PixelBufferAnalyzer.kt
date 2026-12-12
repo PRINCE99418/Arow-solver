@@ -68,7 +68,8 @@ class PixelBufferAnalyzer {
         bmpW: Int,
         bmpH: Int,
         calibration: CalibrationProfile?,
-        excludeRectBitmap: Rect2D? = null
+        excludeRectBitmap: Rect2D? = null,
+        ignoreOverlayColorArgb: Int? = null
     ): DetectionOutcome {
         if (bmpW < 100 || bmpH < 100 || fullPixels.size < bmpW * bmpH) {
             return DetectionOutcome.BoardNotFound("Frame too small.")
@@ -87,7 +88,7 @@ class PixelBufferAnalyzer {
                 left = bmpW * 0.02f,
                 top = bmpH * 0.16f,
                 right = bmpW * 0.98f,
-                bottom = bmpH * 0.79f
+                bottom = bmpH * 0.78f
             )
         }
 
@@ -138,6 +139,30 @@ class PixelBufferAnalyzer {
             ((excludeRectBitmap.bottom - cropTop) * scale).toInt() + 10
         } else Int.MIN_VALUE
 
+        // Precompute the exact RGB produced if our own translucent highlight overlay (alpha ~0.72)
+        // ever lingered over EMPTY background — used to guarantee zero self-feeding phantom arrows!
+        val hasGhostGuard = ignoreOverlayColorArgb != null
+        val ghostR: Int
+        val ghostG: Int
+        val ghostB: Int
+        val ghostLuma: Int
+        if (ignoreOverlayColorArgb != null) {
+            val ovR = (ignoreOverlayColorArgb shr 16) and 0xFF
+            val ovG = (ignoreOverlayColorArgb shr 8) and 0xFF
+            val ovB = ignoreOverlayColorArgb and 0xFF
+            val alpha = ZeroFlickerTapTracker.PRIMARY_OVERLAY_ALPHA
+            val inv = 1f - alpha
+            ghostR = (ovR * alpha + bgR * inv).roundToInt().coerceIn(0, 255)
+            ghostG = (ovG * alpha + bgG * inv).roundToInt().coerceIn(0, 255)
+            ghostB = (ovB * alpha + bgB * inv).roundToInt().coerceIn(0, 255)
+            ghostLuma = (299 * ghostR + 587 * ghostG + 114 * ghostB) / 1000
+        } else {
+            ghostR = 0
+            ghostG = 0
+            ghostB = 0
+            ghostLuma = 0
+        }
+
         val fgMask = BooleanArray(totalPixels)
         var fgCount = 0
         for (i in 0 until totalPixels) {
@@ -155,9 +180,20 @@ class PixelBufferAnalyzer {
             val b = c and 0xFF
             val luma = (299 * r + 587 * g + 114 * b) / 1000
 
+            // Reject pixels that closely match our own translucent overlay painted on empty background.
+            if (hasGhostGuard) {
+                val distToGhost = abs(r - ghostR) + abs(g - ghostG) + abs(b - ghostB)
+                val looksLikeEmptyGhost = if (isLightCanvas) {
+                    distToGhost <= 56 && luma >= ghostLuma - 22
+                } else {
+                    distToGhost <= 56 && luma <= ghostLuma + 22
+                }
+                if (looksLikeEmptyGhost) continue
+            }
+
             val isInk = if (isLightCanvas) {
                 val darkEnough = luma <= bgLuma - 72
-                val saturatedColorStroke = (max(r, max(g, b)) - min(r, min(g, b)) >= 52) && luma < 212
+                val saturatedColorStroke = (max(r, max(g, b)) - min(r, min(g, b)) >= 62) && luma < 178
                 darkEnough || saturatedColorStroke
             } else {
                 val brightEnough = luma >= bgLuma + 68
@@ -229,7 +265,15 @@ class PixelBufferAnalyzer {
             val isSolidUiBlob =
                 (meanD > medianMeanDistScaled * 2.4f && comp.pixels.size > 1200) ||
                     (maxD > (estimatedStrokeWidth * 3f * 2.8f).toInt() && fillRatio > 0.35f)
-            if (!isSolidUiBlob) {
+
+            val isGhostOverlayComp = if (hasGhostGuard) {
+                val distCompGhost = abs(comp.avgR - ghostR) + abs(comp.avgG - ghostG) + abs(comp.avgB - ghostB)
+                distCompGhost <= 65
+            } else {
+                false
+            }
+
+            if (!isSolidUiBlob && !isGhostOverlayComp) {
                 arrowOnlyComponents.add(comp)
             }
         }

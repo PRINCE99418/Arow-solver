@@ -429,9 +429,13 @@ class FloatingBubbleView(
             setColor(withAlpha(headerColor, 34))
         }
 
-        val idleBg = Color.argb(215, 22, 31, 46)
-        val idleText = Color.rgb(226, 232, 240)
-        val idleBorder = Color.argb(90, 148, 163, 184)
+        val offGrayBg = Color.rgb(71, 85, 105)
+        val offGrayText = Color.rgb(226, 232, 240)
+        val offGrayBorder = Color.rgb(100, 116, 139)
+
+        val onGreenBg = Color.rgb(34, 197, 94)
+        val onGreenText = Color.rgb(8, 20, 12)
+        val onGreenBorder = Color.rgb(134, 239, 172)
 
         // 1. Scan Now
         btnScan.text = when {
@@ -441,7 +445,7 @@ class FloatingBubbleView(
         }
         styleChip(btnScan, bg = accent, textColor = Color.rgb(8, 12, 20), border = accent)
 
-        // 2. Safe Overlay: ON / OFF (same button toggles!)
+        // 2. Safe Overlay: ON (Full Green) / OFF (Full Gray)
         val overlayIsOn = !overlayPaused
         btnOverlayToggle.text = when {
             overlayIsOn && isHi -> "👁 Overlay: ON"
@@ -451,31 +455,31 @@ class FloatingBubbleView(
         }
         styleChip(
             btnOverlayToggle,
-            bg = if (overlayIsOn) withAlpha(accent, 48) else idleBg,
-            textColor = if (overlayIsOn) accent else amber,
-            border = if (overlayIsOn) accent else amber
+            bg = if (overlayIsOn) onGreenBg else offGrayBg,
+            textColor = if (overlayIsOn) onGreenText else offGrayText,
+            border = if (overlayIsOn) onGreenBorder else offGrayBorder
         )
 
-        // 3. Auto-Scan: ON / OFF (same button toggles!)
+        // 3. Auto-Scan: ON (Full Green) / OFF (Full Gray)
         btnAutoScan.text = if (autoScanOn) "🔄 Auto-Scan: ON" else "🔄 Auto-Scan: OFF"
         styleChip(
             btnAutoScan,
-            bg = if (autoScanOn) withAlpha(cyan, 52) else idleBg,
-            textColor = if (autoScanOn) cyan else idleText,
-            border = if (autoScanOn) cyan else idleBorder
+            bg = if (autoScanOn) onGreenBg else offGrayBg,
+            textColor = if (autoScanOn) onGreenText else offGrayText,
+            border = if (autoScanOn) onGreenBorder else offGrayBorder
         )
 
-        // 4. Safe Auto-Play: ON / OFF (same button toggles, 0ms instant stop when ON!)
+        // 4. Safe Auto-Play: ON (Full Green, 0ms instant stop!) / OFF (Full Gray)
         btnAutoPlay.text = when {
-            autoTapOn && isHi -> "⏹ Auto-Play: ON (Roko)"
-            autoTapOn -> "⏹ Auto-Play: ON (Stop)"
+            autoTapOn && isHi -> "🤖 Auto-Play: ON"
+            autoTapOn -> "🤖 Auto-Play: ON"
             else -> "🤖 Auto-Play: OFF"
         }
         styleChip(
             btnAutoPlay,
-            bg = if (autoTapOn) red else Color.argb(56, 168, 85, 247),
-            textColor = if (autoTapOn) Color.WHITE else Color.rgb(216, 180, 254),
-            border = if (autoTapOn) Color.rgb(254, 202, 202) else violet
+            bg = if (autoTapOn) onGreenBg else offGrayBg,
+            textColor = if (autoTapOn) onGreenText else offGrayText,
+            border = if (autoTapOn) onGreenBorder else offGrayBorder
         )
 
         // Bottom row: Color | Exit
