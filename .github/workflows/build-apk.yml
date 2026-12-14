@@ -31,22 +31,25 @@ jobs:
             yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: Prepare Debug Keystore
+      - name: Prepare Deterministic Debug Keystore (Zero Package Conflict on Update)
         run: |
-          if [ -s debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore || rm -f debug.keystore
+          if [ -s .github/signing/ci-debug-signing.b64 ]; then
+            tr -d '\r\n ' < .github/signing/ci-debug-signing.b64 | base64 -d > debug.keystore
+          elif [ -s debug.keystore.base64 ]; then
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+          else
+            echo "::error::Missing deterministic signing keystore (.github/signing/ci-debug-signing.b64)!"
+            exit 1
           fi
-          if [ ! -s debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias|SHA-256"
 
       - name: Prepare Gradle Wrapper
         run: |
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
 
-      - name: Run Solver & Vision Unit Tests
-        run: ./gradlew :app:testDebugUnitTest --tests "com.example.solver.*" --tests "com.example.vision.*" --no-daemon
+      - name: Run Solver, Vision & AutoTap Unit Tests
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.solver.*" --tests "com.example.vision.*" --tests "com.example.autotap.*" --no-daemon
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon

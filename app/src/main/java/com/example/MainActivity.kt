@@ -64,6 +64,7 @@ private fun ArrowGuideRoot(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val speedrunStats by viewModel.speedrunStats.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val session by viewModel.sessionState.collectAsStateWithLifecycle()
     val calibration by viewModel.calibration.collectAsStateWithLifecycle()
@@ -149,6 +150,7 @@ private fun ArrowGuideRoot(
                 HomeScreen(
                     copy = copy,
                     settings = settings,
+                    speedrunStats = speedrunStats,
                     permissions = permissions,
                     session = session,
                     onToggleLanguage = viewModel::toggleLanguageQuick,
@@ -159,6 +161,7 @@ private fun ArrowGuideRoot(
                             Toast.makeText(context, copy.gameNotInstalled, Toast.LENGTH_SHORT).show()
                         }
                     },
+                    onResetSpeedrunStats = viewModel::resetSpeedrunStats,
                     onGrantOverlay = { PermissionHelpers.openOverlayPermissionSettings(context) },
                     onGrantNotification = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -208,6 +211,9 @@ private fun ArrowGuideRoot(
                     onShowStepNumbersChange = viewModel::setShowStepNumbers,
                     onShowBlockedOutlinesChange = viewModel::setShowBlockedOutlines,
                     onShowExitPathsChange = viewModel::setShowExitPaths,
+                    onShakeToStopChange = viewModel::setShakeToStopEnabled,
+                    onHapticFeedbackChange = viewModel::setHapticFeedbackEnabled,
+                    onStealthMiniOrbChange = viewModel::setStealthMiniOrbEnabled,
                     onDarkThemeChange = viewModel::setDarkTheme,
                     onBack = { navController.popBackStack() }
                 )

@@ -22,9 +22,15 @@ class OverlayController(
     private val context: Context,
     private val onScanClick: () -> Unit,
     private val onToggleTurboClick: () -> Unit,
+    private val onToggleAutoChainClick: () -> Unit,
     private val onToggleOverlayClick: () -> Unit,
     private val onToggleAutoScanClick: () -> Unit,
     private val onToggleAutoTapClick: () -> Unit,
+    private val onKeySniperClick: () -> Unit,
+    private val onToggleXrayClick: () -> Unit,
+    private val onWaveClearClick: () -> Unit,
+    private val onToggleChainPreviewClick: () -> Unit,
+    private val onToggleStealthOrbClick: () -> Unit,
     private val onEmergencyStopClick: () -> Unit,
     private val onQuickColorClick: () -> Unit,
     private val onCloseClick: () -> Unit,
@@ -104,9 +110,15 @@ class OverlayController(
                 },
                 onScanClick = onScanClick,
                 onToggleTurboClick = onToggleTurboClick,
+                onToggleAutoChainClick = onToggleAutoChainClick,
                 onToggleOverlayClick = onToggleOverlayClick,
                 onToggleAutoScanClick = onToggleAutoScanClick,
                 onToggleAutoTapClick = onToggleAutoTapClick,
+                onKeySniperClick = onKeySniperClick,
+                onToggleXrayClick = onToggleXrayClick,
+                onWaveClearClick = onWaveClearClick,
+                onToggleChainPreviewClick = onToggleChainPreviewClick,
+                onToggleStealthOrbClick = onToggleStealthOrbClick,
                 onEmergencyStopClick = onEmergencyStopClick,
                 onQuickColorClick = onQuickColorClick,
                 onCloseClick = onCloseClick,
@@ -172,6 +184,9 @@ class OverlayController(
         isAutoScan: Boolean,
         isAutoTap: Boolean,
         isTurbo: Boolean,
+        isAutoChain: Boolean,
+        isStandbyNext: Boolean,
+        liveEta: String?,
         isOverlayPaused: Boolean,
         isScanning: Boolean,
         settings: AppSettings,
@@ -203,12 +218,23 @@ class OverlayController(
             isAutoScan = isAutoScan,
             isAutoTap = isAutoTap,
             isTurbo = isTurbo,
+            isAutoChain = isAutoChain,
+            isChainPreview = mode == HighlightMode.CHAIN_PREVIEW,
+            isStandbyNext = isStandbyNext,
+            liveEta = liveEta,
             isPaused = isOverlayPaused,
             scanning = isScanning,
             safeArrowCount = safeCount,
             totalRemainingCount = remainingCount,
             settings = settings
         )
+    }
+
+    /**
+     * Zero-allocation live ETA timer tick for the popup pill beside STOP ULTRA.
+     */
+    fun updateEtaOnly(liveEta: String?) {
+        bubbleView?.updateEtaOnly(liveEta)
     }
 
     /**
@@ -222,6 +248,8 @@ class OverlayController(
         isAutoScan: Boolean,
         isAutoTap: Boolean,
         isTurbo: Boolean,
+        isAutoChain: Boolean,
+        liveEta: String?,
         settings: AppSettings
     ) {
         highlightView?.eraseArrowInstant(arrowId)
@@ -229,6 +257,10 @@ class OverlayController(
             isAutoScan = isAutoScan,
             isAutoTap = isAutoTap,
             isTurbo = isTurbo,
+            isAutoChain = isAutoChain,
+            isChainPreview = false,
+            isStandbyNext = false,
+            liveEta = liveEta,
             isPaused = isPaused,
             scanning = false,
             safeArrowCount = safeCount,

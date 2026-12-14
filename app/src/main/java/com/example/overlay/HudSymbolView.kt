@@ -25,7 +25,14 @@ class HudSymbolView(context: Context) : View(context) {
         SYNC_RING,
         AUTO_PLAY,
         EMERGENCY_STOP,
-        COLOR_RING
+        COLOR_RING,
+        TIMER_CLOCK,
+        KEY_SNIPER,
+        CHAIN_LINK,
+        XRAY_BEAM,
+        WAVE_BURST,
+        CHAIN_STEPS,
+        GHOST_ORB
     }
 
     private var symbol: Symbol = Symbol.ARROW_GUIDE
@@ -180,6 +187,87 @@ class HudSymbolView(context: Context) : View(context) {
                 canvas.drawCircle(cx, cy - r * 0.34f, r * 0.20f, fillPaint)
                 canvas.drawCircle(cx - r * 0.32f, cy + r * 0.24f, r * 0.20f, fillPaint)
                 canvas.drawCircle(cx + r * 0.32f, cy + r * 0.24f, r * 0.20f, fillPaint)
+            }
+
+            Symbol.TIMER_CLOCK -> {
+                // Stopwatch dial + top crown + crisp angled hands
+                val dialCy = cy + r * 0.08f
+                val dialR = r * 0.78f
+                canvas.drawCircle(cx, dialCy, dialR, strokePaint)
+                canvas.drawLine(cx - r * 0.28f, cy - r * 0.92f, cx + r * 0.28f, cy - r * 0.92f, strokePaint)
+                canvas.drawLine(cx, dialCy, cx, dialCy - dialR * 0.56f, strokePaint)
+                canvas.drawLine(cx, dialCy, cx + dialR * 0.44f, dialCy + dialR * 0.20f, strokePaint)
+            }
+
+            Symbol.KEY_SNIPER -> {
+                // Precision sniper crosshair + target dot
+                val ringR = r * 0.68f
+                canvas.drawCircle(cx, cy, ringR, strokePaint)
+                canvas.drawLine(cx, cy - r, cx, cy - ringR * 0.55f, strokePaint)
+                canvas.drawLine(cx, cy + ringR * 0.55f, cx, cy + r, strokePaint)
+                canvas.drawLine(cx - r, cy, cx - ringR * 0.55f, cy, strokePaint)
+                canvas.drawLine(cx + ringR * 0.55f, cy, cx + r, cy, strokePaint)
+                canvas.drawCircle(cx, cy, r * 0.20f, fillPaint)
+            }
+
+            Symbol.CHAIN_LINK -> {
+                // Two interlocking horizontal chain links
+                val linkW = r * 0.98f
+                val linkH = r * 0.56f
+                rectF.set(cx - r * 0.96f, cy - linkH * 0.5f, cx + r * 0.06f, cy + linkH * 0.5f)
+                canvas.drawRoundRect(rectF, linkH * 0.5f, linkH * 0.5f, strokePaint)
+                rectF.set(cx - r * 0.06f, cy - linkH * 0.5f, cx + r * 0.96f, cy + linkH * 0.5f)
+                canvas.drawRoundRect(rectF, linkH * 0.5f, linkH * 0.5f, strokePaint)
+                if (linkW > 0f) {
+                    canvas.drawLine(cx - r * 0.22f, cy, cx + r * 0.22f, cy, strokePaint)
+                }
+            }
+
+            Symbol.XRAY_BEAM -> {
+                // Origin emitter dot + 3 laser trajectory rays
+                val ox = cx - r * 0.72f
+                canvas.drawCircle(ox, cy, r * 0.26f, fillPaint)
+                canvas.drawLine(ox + r * 0.24f, cy, cx + r * 0.88f, cy, strokePaint)
+                canvas.drawLine(ox + r * 0.22f, cy - r * 0.14f, cx + r * 0.76f, cy - r * 0.66f, strokePaint)
+                canvas.drawLine(ox + r * 0.22f, cy + r * 0.14f, cx + r * 0.76f, cy + r * 0.66f, strokePaint)
+            }
+
+            Symbol.WAVE_BURST -> {
+                // Double directional wave shock arcs + core emitter dot
+                val ox = cx - r * 0.56f
+                canvas.drawCircle(ox, cy, r * 0.24f, fillPaint)
+                val innerR = r * 0.66f
+                rectF.set(ox - innerR, cy - innerR, ox + innerR, cy + innerR)
+                canvas.drawArc(rectF, -52f, 104f, false, strokePaint)
+                val outerR = r * 1.18f
+                rectF.set(ox - outerR, cy - outerR, ox + outerR, cy + outerR)
+                canvas.drawArc(rectF, -48f, 96f, false, strokePaint)
+            }
+
+            Symbol.CHAIN_STEPS -> {
+                // 3-step ascending domino nodes connected by crisp vector strokes
+                val x1 = cx - r * 0.70f
+                val y1 = cy + r * 0.52f
+                val x2 = cx
+                val y2 = cy
+                val x3 = cx + r * 0.70f
+                val y3 = cy - r * 0.52f
+                canvas.drawLine(x1, y1, x2, y2, strokePaint)
+                canvas.drawLine(x2, y2, x3, y3, strokePaint)
+                canvas.drawCircle(x1, y1, r * 0.24f, fillPaint)
+                canvas.drawCircle(x2, y2, r * 0.24f, fillPaint)
+                canvas.drawCircle(x3, y3, r * 0.24f, fillPaint)
+            }
+
+            Symbol.GHOST_ORB -> {
+                // Stealth segmented ring + tiny center dot
+                val ringR = r * 0.82f
+                rectF.set(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
+                canvas.drawArc(rectF, -25f, 65f, false, strokePaint)
+                canvas.drawArc(rectF, 65f, 65f, false, strokePaint)
+                canvas.drawArc(rectF, 155f, 65f, false, strokePaint)
+                canvas.drawArc(rectF, 245f, 65f, false, strokePaint)
+                canvas.drawCircle(cx, cy, r * 0.22f, fillPaint)
             }
         }
     }

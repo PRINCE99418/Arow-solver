@@ -23,6 +23,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.autotap.ArrowAutoTapService
 import com.example.autotap.SafeTapTargetSelector
+import com.example.autotap.TurboEtaEstimator
 import com.example.data.AppLanguage
 import com.example.data.AppSettings
 import com.example.data.HighlightColorPreset
@@ -99,9 +100,12 @@ class GuideForegroundService : Service() {
     private lateinit var app: ArrowGuideApplication
     private lateinit var captureManager: ScreenCaptureManager
     private lateinit var overlayController: OverlayController
+    private lateinit var haptics: HapticFeedbackHelper
+    private lateinit var shakeDetector: ShakeEmergencyStopDetector
 
     private var autoScanJob: Job? = null
     private var autoTapJob: Job? = null
+    private var etaTickerJob: Job? = null
     private var settingsJob: Job? = null
     private var currentSettings: AppSettings = AppSettings()
     private val safeTapSelector = SafeTapTargetSelector()
@@ -109,10 +113,28 @@ class GuideForegroundService : Service() {
     @Volatile
     private var lastPhysicalUserTouchUptimeMs: Long = 0L
 
+    @Volatile
+    private var activeEtaAnchorMs: Long = 0L
+
+    @Volatile
+    private var activeEtaAnchorUptimeMs: Long = 0L
+
     override fun onCreate() {
         super.onCreate()
         app = application as ArrowGuideApplication
         createNotificationChannel()
+        haptics = HapticFeedbackHelper(this)
+        shakeDetector = ShakeEmergencyStopDetector(this) {
+            serviceScope.launch(Dispatchers.Main.immediate) {
+                val st = app.runtimeStore.state.value
+                if (st.isTurboModeEnabled || st.isAutoTapEnabled || st.isStandbyNextLevel) {
+                    emergencyStopAllAutomation(
+                        hinglishToast = "Shake Stop: Ultra Turbo & Auto-Play turant band!",
+                        englishToast = "Shake-to-Stop: Ultra Turbo & Auto-Play stopped!"
+                    )
+                }
+            }
+        }
 
         captureManager = ScreenCaptureManager(
             context = this,
@@ -133,9 +155,15 @@ class GuideForegroundService : Service() {
                 triggerCleanScan()
             },
             onToggleTurboClick = { toggleTurboMode() },
+            onToggleAutoChainClick = { toggleAutoChain() },
             onToggleOverlayClick = { toggleOverlayVisibility() },
             onToggleAutoScanClick = { toggleAutoScan() },
             onToggleAutoTapClick = { toggleAutoTap() },
+            onKeySniperClick = { runKeySniperShot() },
+            onToggleXrayClick = { toggleXrayOverlay() },
+            onWaveClearClick = { runSingleWaveBurst() },
+            onToggleChainPreviewClick = { toggleChainPreviewMode() },
+            onToggleStealthOrbClick = { toggleStealthOrb() },
             onEmergencyStopClick = {
                 emergencyStopAllAutomation(
                     hinglishToast = "Emergency Stop: Ultra Turbo & Auto-Play band!",
@@ -152,8 +180,19 @@ class GuideForegroundService : Service() {
         settingsJob = serviceScope.launch {
             app.settingsRepository.settings.collectLatest { settings ->
                 currentSettings = settings
+                syncShakeListenerState()
                 pushVisualStateToOverlay()
             }
+        }
+    }
+
+    private fun syncShakeListenerState() {
+        val st = app.runtimeStore.state.value
+        val active = st.isTurboModeEnabled || st.isAutoTapEnabled || st.isStandbyNextLevel
+        if (active && currentSettings.shakeToStopEnabled) {
+            shakeDetector.startListening()
+        } else {
+            shakeDetector.stopListening()
         }
     }
 
@@ -301,38 +340,465 @@ class GuideForegroundService : Service() {
 
         app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
         app.runtimeStore.setTurboModeEnabled(true)
+        app.runtimeStore.setStandbyNextLevel(false)
         app.runtimeStore.setAutoScanEnabled(true)
         app.runtimeStore.setAutoTapEnabled(true)
+        app.runtimeStore.setLiveEtaLabel("SCAN...")
         ArrowAutoTapService.armTaps()
+        syncShakeListenerState()
+        haptics.pulseAction(currentSettings.hapticFeedbackEnabled)
         pushVisualStateToOverlay()
+        startEtaCountdownTicker()
 
+        val shakeHintHi = if (currentSettings.shakeToStopEnabled) " ya phone shake karo." else "."
+        val shakeHintEn = if (currentSettings.shakeToStopEnabled) " or shake phone to stop." else "."
         showToast(
-            hinglish = "ULTRA TURBO 20ms ON! Rokne ko STOP ULTRA dabao.",
-            english = "ULTRA TURBO 20ms ON! Tap STOP ULTRA anytime to stop."
+            hinglish = "ULTRA TURBO 20ms ON! Rokne ko STOP ULTRA dabao$shakeHintHi",
+            english = "ULTRA TURBO 20ms ON! Tap STOP ULTRA$shakeHintEn"
         )
         startTurboSafeClearLoop()
     }
 
     /**
-     * 0ms Emergency Stop kill-switch: immediately disarms all taps and turns OFF Turbo, Auto-Play,
-     * and Auto-Scan cleanly without ever freezing screen touch.
+     * Tool #2: Auto-Chain Next Level Toggle (Gray OFF / Green ON).
+     * When ON, Ultra Turbo stays on standby after finishing a level and automatically clears the
+     * next level the instant its puzzle arrows appear on screen!
+     */
+    private fun toggleAutoChain() {
+        val nextEnabled = !app.runtimeStore.state.value.isAutoChainEnabled
+        app.runtimeStore.setAutoChainEnabled(nextEnabled)
+        if (!nextEnabled && app.runtimeStore.state.value.isStandbyNextLevel) {
+            emergencyStopAllAutomation(
+                hinglishToast = "Auto-Chain OFF.",
+                englishToast = "Auto-Chain OFF."
+            )
+            return
+        }
+        pushVisualStateToOverlay()
+        haptics.pulseToggle(currentSettings.hapticFeedbackEnabled)
+        showToast(
+            hinglish = if (nextEnabled) {
+                "Auto-Chain ON - agla level khulte hi Ultra Turbo apne aap chalega."
+            } else {
+                "Auto-Chain OFF."
+            },
+            english = if (nextEnabled) {
+                "Auto-Chain ON - Ultra Turbo will auto-clear the next level too."
+            } else {
+                "Auto-Chain OFF."
+            }
+        )
+    }
+
+    /**
+     * Tool #1: Key Shot (1-Tap Best Unblocker Sniper).
+     * Finds the single safe arrow that unlocks the MAXIMUM number of blocked arrows (+N impact),
+     * highlights it with its +N badge, and if Accessibility is enabled performs ONE verified tap on it!
+     */
+    private fun runKeySniperShot() {
+        serviceScope.launch {
+            val st = app.runtimeStore.state.value
+            if (st.isTurboModeEnabled || st.isAutoTapEnabled) {
+                emergencyStopAllAutomation()
+            }
+            overlayController.collapseMenu()
+            if (app.runtimeStore.state.value.isOverlayPaused) {
+                app.runtimeStore.setOverlayPaused(false)
+                overlayController.setOverlayPaused(false)
+            }
+
+            if (app.runtimeStore.state.value.lastDetectedBoard == null) {
+                performCleanFullScan(
+                    isAutoScan = true,
+                    collapseMenuIfOpen = true,
+                    waitForMotionSettle = true,
+                    fastMode = true
+                )
+            }
+
+            val board = app.runtimeStore.state.value.lastDetectedBoard
+            val solution = app.runtimeStore.state.value.lastSolveResult
+            if (board == null || solution == null || board.board.arrows.isEmpty()) {
+                showToast(
+                    hinglish = "Board nahi mila - game kholo aur Scan dabao.",
+                    english = "No board found - open the game and scan first."
+                )
+                return@launch
+            }
+
+            val report = withContext(Dispatchers.Default) {
+                TurboEtaEstimator.analyzeBoard(board, solution)
+            }
+            val keyId = report.bestUnblockerId
+            if (keyId == null) {
+                showToast(
+                    hinglish = "Koi safe Key Arrow nahi mila.",
+                    english = "No safe key arrow available."
+                )
+                return@launch
+            }
+
+            // Highlight the #1 Key Arrow with its +N impact badge immediately!
+            app.runtimeStore.setActiveMode(HighlightMode.BEST_UNBLOCKER)
+            pushVisualStateToOverlay()
+
+            if (!ArrowAutoTapService.isConnected()) {
+                showToast(
+                    hinglish = "Key Arrow highlight hua (+${report.maxUnblockImpact} unlock)! Khud tap karo.",
+                    english = "Key Arrow highlighted (+${report.maxUnblockImpact} unlocks)!"
+                )
+                return@launch
+            }
+
+            val bubbleRect = overlayController.getBubbleScreenRect()
+            val target = safeTapSelector.selectNextSafeTarget(
+                detectedBoard = board,
+                solveResult = solution,
+                highlightedPrimaryIds = setOf(keyId),
+                realScreenW = captureManager.realWidthPx,
+                realScreenH = captureManager.realHeightPx,
+                bubbleScreenRect = bubbleRect
+            )
+            if (target == null) {
+                showToast(
+                    hinglish = "Key Arrow bubble ke neeche hai - bubble side mein karo.",
+                    english = "Key Arrow is behind bubble - drag bubble aside."
+                )
+                return@launch
+            }
+
+            val visual = board.visuals[target.arrowId]
+            val inkOk = verifyLiveArrowPresentBeforeTap(
+                screenX = target.screenX,
+                screenY = target.screenY,
+                expectedArrowColorArgb = visual?.colorArgb ?: Color.rgb(16, 30, 58),
+                bgColorArgb = board.bgColorArgb
+            )
+            if (!inkOk) {
+                performCleanFullScan(isAutoScan = true, collapseMenuIfOpen = true, fastMode = true)
+                return@launch
+            }
+
+            ArrowAutoTapService.armTaps()
+            val tapped = ArrowAutoTapService.performSafeTap(
+                screenX = target.screenX,
+                screenY = target.screenY,
+                durationMs = 18L
+            )
+            ArrowAutoTapService.disarmImmediately()
+
+            if (tapped) {
+                haptics.pulseAction(currentSettings.hapticFeedbackEnabled)
+                showToast(
+                    hinglish = "Key Shot! +${report.maxUnblockImpact} arrows unlock hue.",
+                    english = "Key Shot! Unlocked +${report.maxUnblockImpact} arrows."
+                )
+                delay(180L)
+                app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
+                val outcome = confirmTurboWaveOnLiveFrame(board, setOf(target.arrowId))
+                if (outcome != TurboConfirmOutcome.PEELED) {
+                    performCleanFullScan(isAutoScan = true, collapseMenuIfOpen = false, fastMode = true)
+                }
+            }
+        }
+    }
+
+    /**
+     * Tool #3: 1-Tap X-Ray Mode Toggle (Exit Path Laser Beams + Red Blocked Arrow Tint).
+     */
+    private fun toggleXrayOverlay() {
+        serviceScope.launch {
+            val currentlyOn = currentSettings.showExitPaths || currentSettings.showBlockedOutlines
+            val nextOn = !currentlyOn
+            app.settingsRepository.setXrayEnabled(nextOn)
+            haptics.pulseToggle(currentSettings.hapticFeedbackEnabled)
+            showToast(
+                hinglish = if (nextOn) "X-Ray ON (Exit Lasers + Blocked Red)." else "X-Ray OFF.",
+                english = if (nextOn) "X-Ray ON (Exit Lasers + Blocked Red)." else "X-Ray OFF."
+            )
+        }
+    }
+
+    /**
+     * Special Tool #2: 1-Tap Wave Clear (Clears ONLY the current outer layer of verified safe arrows
+     * in a single 20ms burst and immediately pauses on the newly unlocked inner layer!).
+     */
+    private fun runSingleWaveBurst() {
+        serviceScope.launch {
+            val st = app.runtimeStore.state.value
+            if (st.isTurboModeEnabled || st.isAutoTapEnabled) {
+                emergencyStopAllAutomation()
+            }
+            if (!ArrowAutoTapService.isConnected()) {
+                showToast(
+                    hinglish = "Accessibility Settings mein 'Arrow Guide' ON karo Wave Clear ke liye.",
+                    english = "Enable 'Arrow Guide' in Accessibility Settings for Wave Clear."
+                )
+                PermissionHelpers.openAccessibilitySettings(this@GuideForegroundService)
+                return@launch
+            }
+
+            overlayController.collapseMenu()
+            if (app.runtimeStore.state.value.isOverlayPaused) {
+                app.runtimeStore.setOverlayPaused(false)
+                overlayController.setOverlayPaused(false)
+            }
+
+            if (app.runtimeStore.state.value.lastDetectedBoard == null) {
+                performCleanFullScan(
+                    isAutoScan = true,
+                    collapseMenuIfOpen = true,
+                    waitForMotionSettle = true,
+                    fastMode = true
+                )
+            }
+
+            val board = app.runtimeStore.state.value.lastDetectedBoard
+            val solution = app.runtimeStore.state.value.lastSolveResult
+            if (board == null || solution == null || board.board.arrows.isEmpty()) {
+                showToast(
+                    hinglish = "Board nahi mila - game kholo aur Scan dabao.",
+                    english = "No board found - open the game and scan first."
+                )
+                return@launch
+            }
+
+            val waveFreeIds = when (solution) {
+                is SolveResult.Solved -> solution.freeNow
+                is SolveResult.NoSolution -> solution.freeNow
+                SolveResult.EmptyBoard -> emptySet()
+            }
+            if (waveFreeIds.isEmpty()) {
+                showToast(
+                    hinglish = "Is layer mein koi safe arrow nahi mila.",
+                    english = "No safe arrows available in this wave."
+                )
+                return@launch
+            }
+
+            app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
+            pushVisualStateToOverlay()
+
+            val tappedInWave = LinkedHashSet<Int>()
+            val skippedIds = HashSet<Int>()
+            val bubbleRect = overlayController.getBubbleScreenRect()
+            val totalArrows = board.board.arrows.size
+
+            ArrowAutoTapService.armTaps()
+            try {
+                while (isActive && ArrowAutoTapService.isTapsArmed() && tappedInWave.size < MAX_TAPS_PER_ULTRA_WAVE) {
+                    val primaryHighlighted = overlayController.getHighlightedPrimaryIds()
+                    val target = safeTapSelector.selectNextSafeTarget(
+                        detectedBoard = board,
+                        solveResult = solution,
+                        highlightedPrimaryIds = primaryHighlighted.intersect(waveFreeIds),
+                        realScreenW = captureManager.realWidthPx,
+                        realScreenH = captureManager.realHeightPx,
+                        bubbleScreenRect = bubbleRect,
+                        excludedIds = tappedInWave + skippedIds
+                    ) ?: break
+
+                    val visual = board.visuals[target.arrowId]
+                    val inkPresent = verifyLiveArrowPresentBeforeTap(
+                        screenX = target.screenX,
+                        screenY = target.screenY,
+                        expectedArrowColorArgb = visual?.colorArgb ?: Color.rgb(16, 30, 58),
+                        bgColorArgb = board.bgColorArgb
+                    )
+                    if (!inkPresent) {
+                        skippedIds.add(target.arrowId)
+                        continue
+                    }
+
+                    val tapped = ArrowAutoTapService.performSafeTap(
+                        screenX = target.screenX,
+                        screenY = target.screenY,
+                        durationMs = ULTRA_TURBO_TAP_DURATION_MS
+                    )
+                    if (!tapped) break
+
+                    tappedInWave.add(target.arrowId)
+                    overlayController.eraseArrowInstant(
+                        arrowId = target.arrowId,
+                        safeCount = (waveFreeIds.size - tappedInWave.size - skippedIds.size).coerceAtLeast(0),
+                        remainingCount = (totalArrows - tappedInWave.size).coerceAtLeast(0),
+                        isAutoScan = app.runtimeStore.state.value.isAutoScanEnabled,
+                        isAutoTap = false,
+                        isTurbo = false,
+                        isAutoChain = app.runtimeStore.state.value.isAutoChainEnabled,
+                        liveEta = null,
+                        settings = currentSettings
+                    )
+                    delay(ULTRA_TURBO_TAP_DELAY_MS)
+                }
+            } finally {
+                ArrowAutoTapService.disarmImmediately()
+            }
+
+            if (tappedInWave.isEmpty()) {
+                performCleanFullScan(isAutoScan = true, collapseMenuIfOpen = false, fastMode = true)
+                return@launch
+            }
+
+            haptics.pulseAction(currentSettings.hapticFeedbackEnabled)
+            showToast(
+                hinglish = "Wave Clear: ${tappedInWave.size} safe arrows hata diye!",
+                english = "Wave Clear: ${tappedInWave.size} safe arrows cleared!"
+            )
+
+            // Wait briefly for wave exit animation and reveal the next unlocked layer cleanly
+            var confirmed = TurboConfirmOutcome.NO_CHANGE
+            for (poll in 0 until 8) {
+                delay(25L)
+                confirmed = confirmTurboWaveOnLiveFrame(board, tappedInWave)
+                if (confirmed != TurboConfirmOutcome.NO_CHANGE) break
+            }
+            if (confirmed != TurboConfirmOutcome.PEELED) {
+                performCleanFullScan(isAutoScan = true, collapseMenuIfOpen = false, fastMode = true)
+            }
+        }
+    }
+
+    /**
+     * Special Tool #3: 3-Step Domino Chain Vision Toggle (Gray OFF / Green ON).
+     * Color-codes the next 3 domino moves (Step 1 Neon, Step 2 Electric Cyan, Step 3 Solar Gold).
+     */
+    private fun toggleChainPreviewMode() {
+        val currentMode = app.runtimeStore.state.value.activeMode
+        val nextMode = if (currentMode == HighlightMode.CHAIN_PREVIEW) {
+            HighlightMode.SHOW_ALL_SAFE
+        } else {
+            HighlightMode.CHAIN_PREVIEW
+        }
+        if (app.runtimeStore.state.value.isOverlayPaused) {
+            app.runtimeStore.setOverlayPaused(false)
+            overlayController.setOverlayPaused(false)
+        }
+        app.runtimeStore.setActiveMode(nextMode)
+        pushVisualStateToOverlay()
+        haptics.pulseToggle(currentSettings.hapticFeedbackEnabled)
+
+        if (nextMode == HighlightMode.CHAIN_PREVIEW && app.runtimeStore.state.value.lastDetectedBoard == null) {
+            serviceScope.launch {
+                performCleanFullScan(isAutoScan = false, collapseMenuIfOpen = true, fastMode = true)
+            }
+        }
+
+        showToast(
+            hinglish = if (nextMode == HighlightMode.CHAIN_PREVIEW) {
+                "3-Step Chain ON (1 -> 2 -> 3 moves dikh rahe hain)."
+            } else {
+                "3-Step Chain OFF (All Safe mode)."
+            },
+            english = if (nextMode == HighlightMode.CHAIN_PREVIEW) {
+                "3-Step Chain Vision ON (showing next 3 domino moves)."
+            } else {
+                "3-Step Chain Vision OFF (All Safe mode)."
+            }
+        )
+    }
+
+    /**
+     * Special Tool #4: Stealth Ghost Mini-Orb Toggle (Gray OFF / Green ON).
+     * Shrinks the collapsed floating orb to a compact translucent corner badge so corner arrows
+     * stay completely unobstructed on huge boards!
+     */
+    private fun toggleStealthOrb() {
+        serviceScope.launch {
+            val nextOn = !currentSettings.stealthMiniOrbEnabled
+            app.settingsRepository.setStealthMiniOrbEnabled(nextOn)
+            haptics.pulseToggle(currentSettings.hapticFeedbackEnabled)
+            showToast(
+                hinglish = if (nextOn) {
+                    "Ghost Mini-Orb ON - menu band karne par orb chhota aur halka ho jayega."
+                } else {
+                    "Ghost Mini-Orb OFF (Normal Orb)."
+                },
+                english = if (nextOn) {
+                    "Ghost Mini-Orb ON - collapsed orb shrinks to stealth mode."
+                } else {
+                    "Ghost Mini-Orb OFF (Normal Orb)."
+                }
+            )
+        }
+    }
+
+    /**
+     * 0ms Emergency Stop kill-switch: immediately disarms all taps and turns OFF Ultra Turbo,
+     * Auto-Play, Standby Watch, and Auto-Scan cleanly without ever freezing screen touch.
      */
     private fun emergencyStopAllAutomation(
         hinglishToast: String? = null,
         englishToast: String? = null
     ) {
         ArrowAutoTapService.disarmImmediately()
+        shakeDetector.stopListening()
+        etaTickerJob?.cancel()
+        etaTickerJob = null
+        activeEtaAnchorMs = 0L
         autoTapJob?.cancel()
         autoTapJob = null
         autoScanJob?.cancel()
         autoScanJob = null
+        app.runtimeStore.setStandbyNextLevel(false)
         app.runtimeStore.setTurboModeEnabled(false)
         app.runtimeStore.setAutoTapEnabled(false)
         app.runtimeStore.setAutoScanEnabled(false)
+        app.runtimeStore.setLiveEtaLabel(null)
         pushVisualStateToOverlay()
         if (hinglishToast != null && englishToast != null) {
+            haptics.pulseEmergencyStop(currentSettings.hapticFeedbackEnabled)
             showToast(hinglishToast, englishToast)
         }
+    }
+
+    private fun startEtaCountdownTicker() {
+        etaTickerJob?.cancel()
+        etaTickerJob = serviceScope.launch {
+            while (isActive) {
+                val st = app.runtimeStore.state.value
+                val running = st.isTurboModeEnabled || st.isAutoTapEnabled || st.isStandbyNextLevel
+                if (!running) break
+
+                val label = when {
+                    st.isStandbyNextLevel -> "NEXT LVL"
+                    activeEtaAnchorMs <= 0L -> "SCAN..."
+                    else -> {
+                        val elapsedSinceAnchor = (SystemClock.uptimeMillis() - activeEtaAnchorUptimeMs).coerceAtLeast(0L)
+                        val remainingMs = (activeEtaAnchorMs - elapsedSinceAnchor).coerceAtLeast(100L)
+                        TurboEtaEstimator.formatEtaCompact(remainingMs)
+                    }
+                }
+                if (st.liveEtaLabel != label) {
+                    app.runtimeStore.setLiveEtaLabel(label)
+                    overlayController.updateEtaOnly(label)
+                }
+                delay(200L)
+            }
+        }
+    }
+
+    private fun refreshLiveEta(
+        remainingArrows: Int,
+        remainingWaves: Int,
+        isUltraTurbo: Boolean,
+        clearedSoFar: Int,
+        runElapsedMs: Long
+    ): String {
+        val etaMs = TurboEtaEstimator.estimateRemainingMs(
+            remainingArrows = remainingArrows,
+            remainingWaves = remainingWaves,
+            isUltraTurbo = isUltraTurbo,
+            autoTapDelayMs = currentSettings.autoTapDelayMs,
+            clearedSoFar = clearedSoFar,
+            elapsedMs = runElapsedMs
+        )
+        activeEtaAnchorMs = etaMs
+        activeEtaAnchorUptimeMs = SystemClock.uptimeMillis()
+        val label = TurboEtaEstimator.formatEtaCompact(etaMs)
+        app.runtimeStore.setLiveEtaLabel(label)
+        overlayController.updateEtaOnly(label)
+        return label
     }
 
     /**
@@ -344,13 +810,19 @@ class GuideForegroundService : Service() {
         overlayController.setOverlayPaused(nextPaused)
         if (nextPaused) {
             ArrowAutoTapService.disarmImmediately()
+            shakeDetector.stopListening()
+            etaTickerJob?.cancel()
+            etaTickerJob = null
+            activeEtaAnchorMs = 0L
             autoScanJob?.cancel()
             autoScanJob = null
             autoTapJob?.cancel()
             autoTapJob = null
+            app.runtimeStore.setStandbyNextLevel(false)
             app.runtimeStore.setTurboModeEnabled(false)
             app.runtimeStore.setAutoScanEnabled(false)
             app.runtimeStore.setAutoTapEnabled(false)
+            app.runtimeStore.setLiveEtaLabel(null)
             showToast(
                 hinglish = "Safe Overlay OFF — wapas ON karne ke liye wahi button dabao.",
                 english = "Safe Overlay OFF — tap the same button to turn ON."
@@ -463,22 +935,32 @@ class GuideForegroundService : Service() {
         app.runtimeStore.setTurboModeEnabled(false)
         app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
         app.runtimeStore.setAutoTapEnabled(true)
+        app.runtimeStore.setLiveEtaLabel("SCAN...")
         ArrowAutoTapService.armTaps()
+        syncShakeListenerState()
+        haptics.pulseAction(currentSettings.hapticFeedbackEnabled)
         pushVisualStateToOverlay()
+        startEtaCountdownTicker()
 
         showToast(
-            hinglish = "Auto-Play ON - rukne ke liye STOP ya wahi button dubara dabao.",
-            english = "Safe Auto-Play ON - tap STOP or the same button anytime to stop."
+            hinglish = "Auto-Play ON - rukne ke liye STOP ya phone shake karo.",
+            english = "Safe Auto-Play ON - tap STOP or shake phone anytime to stop."
         )
         startWaveVerifiedSafeAutoTapLoop()
     }
 
     private fun stopAutoTap(hinglishToast: String? = null, englishToast: String? = null) {
         ArrowAutoTapService.disarmImmediately()
+        shakeDetector.stopListening()
+        etaTickerJob?.cancel()
+        etaTickerJob = null
+        activeEtaAnchorMs = 0L
         autoTapJob?.cancel()
         autoTapJob = null
+        app.runtimeStore.setStandbyNextLevel(false)
         app.runtimeStore.setAutoTapEnabled(false)
         app.runtimeStore.setTurboModeEnabled(false)
+        app.runtimeStore.setLiveEtaLabel(null)
         pushVisualStateToOverlay()
         if (hinglishToast != null && englishToast != null) {
             showToast(hinglishToast, englishToast)
@@ -486,17 +968,8 @@ class GuideForegroundService : Service() {
     }
 
     /**
-     * ULTRA TURBO 20ms ENGINE (10-20s Full Level Clear with <20ms Overlay Render, Zero Wrong Clicks,
-     * Zero Phantom Clicks & Zero Touch Freeze):
-     *
-     * 1. Runs ONE fast motion-settled clean scan at start (and lightweight safety re-sync every 8 waves).
-     * 2. Taps ALL independently verified safe arrows in the current wave at 12ms stroke + 20ms cadence
-     *    (~30 taps/sec!) with 0.02ms zero-copy live ink verification right before every tap.
-     * 3. Uses 0.1ms instant partial overlay erase per tap (<16ms VSync -> strictly under 20ms render!)
-     *    so the green safe highlight tracks every single tap smoothly with zero allocation lag.
-     * 4. Polls live screen every 20ms (zero-copy!) via `confirmTappedArrowsExited` (~0.8ms) — the exact
-     *    20ms tick tapped arrows physically vanish, it peels them, renders the next wave in <4ms, and
-     *    immediately fires the next burst! Blocked arrows NEVER unlock until their blocker vanishes.
+     * ULTRA TURBO 20ms ENGINE (10-20s Full Level Clear with <20ms Overlay Render, Live ETA Timer,
+     * Auto-Chain Continuous Next-Level Support, Zero Wrong Clicks, Zero Phantom Clicks & Zero Freeze):
      */
     private fun startTurboSafeClearLoop() {
         autoTapJob?.cancel()
@@ -507,6 +980,9 @@ class GuideForegroundService : Service() {
             var wavesSinceCleanScan = 0
             var previousCleanArrowCount = Int.MAX_VALUE
             var stagnantCleanScans = 0
+            var runStartUptimeMs = SystemClock.uptimeMillis()
+            var totalClearedInRun = 0
+            var cachedWaveCount = 1
 
             while (isActive &&
                 app.runtimeStore.state.value.isTurboModeEnabled &&
@@ -543,11 +1019,52 @@ class GuideForegroundService : Service() {
 
                     val scannedBoard = app.runtimeStore.state.value.lastDetectedBoard
                     if (scannedBoard == null || scannedBoard.board.arrows.isEmpty()) {
-                        emergencyStopAllAutomation(
-                            hinglishToast = "Level clear! Ultra Turbo complete.",
-                            englishToast = "Level cleared! Ultra Turbo finished safely."
-                        )
-                        break
+                        val elapsedRunMs = (SystemClock.uptimeMillis() - runStartUptimeMs).coerceAtLeast(100L)
+                        if (totalClearedInRun >= 3) {
+                            app.settingsRepository.recordLevelClear(totalClearedInRun, elapsedRunMs)
+                            haptics.pulseVictory(currentSettings.hapticFeedbackEnabled)
+                        }
+                        val clearSec = TurboEtaEstimator.formatDurationPrecise(elapsedRunMs)
+
+                        // Tool #2: Auto-Chain Next Level Standby Watch (ZERO clicks on ads/buttons!)
+                        if (app.runtimeStore.state.value.isAutoChainEnabled) {
+                            app.runtimeStore.setStandbyNextLevel(true)
+                            app.runtimeStore.setLiveEtaLabel("NEXT LVL")
+                            activeEtaAnchorMs = 0L
+                            pushVisualStateToOverlay()
+                            if (totalClearedInRun >= 3) {
+                                showToast(
+                                    hinglish = "Level clear ($clearSec)! Auto-Chain agle level ka wait kar raha hai...",
+                                    english = "Level cleared ($clearSec)! Auto-Chain waiting for next level..."
+                                )
+                            }
+                            val foundNext = waitForNextLevelInAutoChain()
+                            if (!foundNext || !isActive || !app.runtimeStore.state.value.isTurboModeEnabled) {
+                                break
+                            }
+                            // Reset fresh run counters for the newly arrived level!
+                            runStartUptimeMs = SystemClock.uptimeMillis()
+                            totalClearedInRun = 0
+                            previousCleanArrowCount = Int.MAX_VALUE
+                            stagnantCleanScans = 0
+                            wavesSinceCleanScan = 0
+                            needsFullCleanScan = false
+                            continue
+                        } else {
+                            val hiMsg = if (totalClearedInRun >= 3) {
+                                "Level clear in $clearSec! ($totalClearedInRun arrows)"
+                            } else {
+                                "Level clear! Ultra Turbo complete."
+                            }
+                            val enMsg = if (totalClearedInRun >= 3) {
+                                "Level cleared in $clearSec! ($totalClearedInRun arrows)"
+                            } else {
+                                "Level cleared! Ultra Turbo finished safely."
+                            }
+                            emergencyStopAllAutomation()
+                            showToast(hiMsg, enMsg)
+                            break
+                        }
                     }
 
                     val countNow = scannedBoard.board.arrows.size
@@ -593,12 +1110,26 @@ class GuideForegroundService : Service() {
                     break
                 }
 
+                // Compute exact topological remaining wave depth (~0.1ms) and push live ETA immediately!
+                cachedWaveCount = TurboEtaEstimator.computeRemainingWaves(
+                    arrowIds = waveSnapshotBoard.board.arrows.map { it.id },
+                    blockersById = waveSnapshotBoard.blockersById
+                )
+                var currentEtaLabel = refreshLiveEta(
+                    remainingArrows = waveSnapshotBoard.board.arrows.size,
+                    remainingWaves = cachedWaveCount,
+                    isUltraTurbo = true,
+                    clearedSoFar = totalClearedInRun,
+                    runElapsedMs = SystemClock.uptimeMillis() - runStartUptimeMs
+                )
+
                 // 2. Ultra-Fast 20ms Safe Tap Burst over ALL independently verified safe arrows in this wave!
                 val tappedInWave = LinkedHashSet<Int>()
                 val abortedPhantomIds = HashSet<Int>()
                 var tapsDoneThisWave = 0
                 val totalWaveBoardArrows = waveSnapshotBoard.board.arrows.size
                 val bubbleRect = overlayController.getBubbleScreenRect()
+                val autoChainActive = app.runtimeStore.state.value.isAutoChainEnabled
 
                 while (isActive &&
                     app.runtimeStore.state.value.isTurboModeEnabled &&
@@ -645,6 +1176,8 @@ class GuideForegroundService : Service() {
                             isAutoScan = true,
                             isAutoTap = true,
                             isTurbo = true,
+                            isAutoChain = autoChainActive,
+                            liveEta = currentEtaLabel,
                             settings = currentSettings
                         )
                         needsFullCleanScan = true
@@ -668,15 +1201,27 @@ class GuideForegroundService : Service() {
 
                     tappedInWave.add(target.arrowId)
                     tapsDoneThisWave++
+                    totalClearedInRun++
+
+                    val remainingAfterTap = (totalWaveBoardArrows - tappedInWave.size).coerceAtLeast(0)
+                    currentEtaLabel = refreshLiveEta(
+                        remainingArrows = remainingAfterTap,
+                        remainingWaves = cachedWaveCount,
+                        isUltraTurbo = true,
+                        clearedSoFar = totalClearedInRun,
+                        runElapsedMs = SystemClock.uptimeMillis() - runStartUptimeMs
+                    )
 
                     // Instant 0.1ms partial overlay erase (<16ms VSync -> <20ms render!)
                     overlayController.eraseArrowInstant(
                         arrowId = target.arrowId,
                         safeCount = (waveFreeIds.size - tappedInWave.size - abortedPhantomIds.size).coerceAtLeast(0),
-                        remainingCount = (totalWaveBoardArrows - tappedInWave.size).coerceAtLeast(0),
+                        remainingCount = remainingAfterTap,
                         isAutoScan = true,
                         isAutoTap = true,
                         isTurbo = true,
+                        isAutoChain = autoChainActive,
+                        liveEta = currentEtaLabel,
                         settings = currentSettings
                     )
 
@@ -727,6 +1272,45 @@ class GuideForegroundService : Service() {
                 }
             }
         }
+    }
+
+    /**
+     * Tool #2 helper: Passive, zero-click standby scanner that watches for a fresh puzzle level
+     * to settle on screen while Auto-Chain is enabled. Never clicks ads or UI buttons!
+     */
+    private suspend fun waitForNextLevelInAutoChain(): Boolean {
+        while (serviceScope.isActive &&
+            app.runtimeStore.state.value.isTurboModeEnabled &&
+            app.runtimeStore.state.value.isAutoChainEnabled &&
+            !app.runtimeStore.state.value.isOverlayPaused
+        ) {
+            delay(650L)
+            if (!app.runtimeStore.state.value.isTurboModeEnabled ||
+                !app.runtimeStore.state.value.isAutoChainEnabled
+            ) {
+                return false
+            }
+            performCleanFullScan(
+                isAutoScan = true,
+                collapseMenuIfOpen = false,
+                waitForMotionSettle = true,
+                fastMode = true
+            )
+            val board = app.runtimeStore.state.value.lastDetectedBoard
+            val sol = app.runtimeStore.state.value.lastSolveResult
+            val freeCount = when (sol) {
+                is SolveResult.Solved -> sol.freeNow.size
+                is SolveResult.NoSolution -> sol.freeNow.size
+                else -> 0
+            }
+            if (board != null && board.board.arrows.size >= 3 && freeCount > 0) {
+                app.runtimeStore.setStandbyNextLevel(false)
+                ArrowAutoTapService.armTaps()
+                pushVisualStateToOverlay()
+                return true
+            }
+        }
+        return false
     }
 
     private enum class TurboConfirmOutcome {
@@ -782,6 +1366,8 @@ class GuideForegroundService : Service() {
 
             var previousWaveArrowCount = Int.MAX_VALUE
             var stagnantWaveCount = 0
+            val runStartUptimeMs = SystemClock.uptimeMillis()
+            var totalClearedInRun = 0
 
             while (isActive &&
                 app.runtimeStore.state.value.isAutoTapEnabled &&
@@ -813,6 +1399,11 @@ class GuideForegroundService : Service() {
                 val waveSolution = state.lastSolveResult
 
                 if (waveBoard == null || waveSolution == null || waveBoard.board.arrows.isEmpty()) {
+                    if (totalClearedInRun >= 3) {
+                        val elapsedRunMs = (SystemClock.uptimeMillis() - runStartUptimeMs).coerceAtLeast(100L)
+                        app.settingsRepository.recordLevelClear(totalClearedInRun, elapsedRunMs)
+                        haptics.pulseVictory(currentSettings.hapticFeedbackEnabled)
+                    }
                     stopAutoTap(
                         hinglishToast = "Level clear ho gaya ya board nahi dikha — Auto-Play ruk gaya.",
                         englishToast = "Level cleared or board not visible — Auto-Play stopped safely."
@@ -834,6 +1425,18 @@ class GuideForegroundService : Service() {
                     stagnantWaveCount = 0
                 }
                 previousWaveArrowCount = currentArrowCount
+
+                val waveWaves = TurboEtaEstimator.computeRemainingWaves(
+                    arrowIds = waveBoard.board.arrows.map { it.id },
+                    blockersById = waveBoard.blockersById
+                )
+                refreshLiveEta(
+                    remainingArrows = currentArrowCount,
+                    remainingWaves = waveWaves,
+                    isUltraTurbo = false,
+                    clearedSoFar = totalClearedInRun,
+                    runElapsedMs = SystemClock.uptimeMillis() - runStartUptimeMs
+                )
 
                 val waveFreeIds = when (waveSolution) {
                     is SolveResult.Solved -> waveSolution.freeNow
@@ -908,6 +1511,7 @@ class GuideForegroundService : Service() {
 
                     tappedInWave.add(target.arrowId)
                     tapsDoneThisWave++
+                    totalClearedInRun++
 
                     visuallyDropTappedArrowOnly(target.arrowId)
 
@@ -1153,7 +1757,9 @@ class GuideForegroundService : Service() {
 
     private fun triggerCleanScan() {
         serviceScope.launch {
-            app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
+            if (app.runtimeStore.state.value.activeMode != HighlightMode.CHAIN_PREVIEW) {
+                app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
+            }
             performCleanFullScan(
                 isAutoScan = false,
                 collapseMenuIfOpen = true,
@@ -1246,10 +1852,15 @@ class GuideForegroundService : Service() {
                         }
                     }
 
-                    app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
+                    if (app.runtimeStore.state.value.activeMode != HighlightMode.CHAIN_PREVIEW) {
+                        app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
+                    }
 
                     when (solved) {
                         is SolveResult.Solved -> {
+                            if (!isAutoScan) {
+                                haptics.pulseAction(currentSettings.hapticFeedbackEnabled)
+                            }
                             app.runtimeStore.updateCaptureResult(
                                 bitmap = bitmap,
                                 detectedBoard = detectedBoard,
@@ -1328,10 +1939,13 @@ class GuideForegroundService : Service() {
         overlayController.updateVisuals(
             detectedBoard = state.lastDetectedBoard,
             solveResult = state.lastSolveResult,
-            mode = HighlightMode.SHOW_ALL_SAFE,
+            mode = state.activeMode,
             isAutoScan = state.isAutoScanEnabled,
             isAutoTap = state.isAutoTapEnabled,
             isTurbo = state.isTurboModeEnabled,
+            isAutoChain = state.isAutoChainEnabled,
+            isStandbyNext = state.isStandbyNextLevel,
+            liveEta = state.liveEtaLabel,
             isOverlayPaused = state.isOverlayPaused,
             isScanning = state.isScanning,
             settings = currentSettings,
@@ -1342,6 +1956,10 @@ class GuideForegroundService : Service() {
 
     private fun stopGuideGracefully() {
         ArrowAutoTapService.disarmImmediately()
+        shakeDetector.stopListening()
+        etaTickerJob?.cancel()
+        etaTickerJob = null
+        activeEtaAnchorMs = 0L
         autoScanJob?.cancel()
         autoScanJob = null
         autoTapJob?.cancel()
@@ -1412,6 +2030,8 @@ class GuideForegroundService : Service() {
 
     override fun onDestroy() {
         ArrowAutoTapService.disarmImmediately()
+        shakeDetector.stopListening()
+        etaTickerJob?.cancel()
         autoScanJob?.cancel()
         autoTapJob?.cancel()
         settingsJob?.cancel()

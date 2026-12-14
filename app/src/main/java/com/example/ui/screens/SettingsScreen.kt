@@ -96,6 +96,9 @@ fun SettingsScreen(
     onShowStepNumbersChange: (Boolean) -> Unit,
     onShowBlockedOutlinesChange: (Boolean) -> Unit,
     onShowExitPathsChange: (Boolean) -> Unit,
+    onShakeToStopChange: (Boolean) -> Unit,
+    onHapticFeedbackChange: (Boolean) -> Unit,
+    onStealthMiniOrbChange: (Boolean) -> Unit,
     onDarkThemeChange: (Boolean) -> Unit,
     onBack: () -> Unit
 ) {
@@ -366,6 +369,30 @@ fun SettingsScreen(
                                 valueRange = 0.2f..1.0f
                             )
                         }
+                    }
+                }
+
+                // Pro Safety & Special Controls
+                SettingsCard(title = copy.setProControlsTitle) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SettingsToggleRow(
+                            label = copy.setShakeToStop,
+                            checked = settings.shakeToStopEnabled,
+                            testTag = "toggle_shake_to_stop",
+                            onCheckedChange = onShakeToStopChange
+                        )
+                        SettingsToggleRow(
+                            label = copy.setHapticFeedback,
+                            checked = settings.hapticFeedbackEnabled,
+                            testTag = "toggle_haptic_feedback",
+                            onCheckedChange = onHapticFeedbackChange
+                        )
+                        SettingsToggleRow(
+                            label = copy.setStealthMiniOrb,
+                            checked = settings.stealthMiniOrbEnabled,
+                            testTag = "toggle_stealth_mini_orb",
+                            onCheckedChange = onStealthMiniOrbChange
+                        )
                     }
                 }
 

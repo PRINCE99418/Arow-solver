@@ -31,8 +31,10 @@ import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Translate
@@ -66,9 +68,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.autotap.BoardDifficultyRating
+import com.example.autotap.TurboEtaEstimator
 import com.example.data.AppLanguage
 import com.example.data.AppSettings
 import com.example.data.GuideSessionState
+import com.example.data.SpeedrunStats
 import com.example.ui.PermissionStatusUi
 import com.example.ui.strings.AppCopy
 
@@ -76,11 +81,13 @@ import com.example.ui.strings.AppCopy
 fun HomeScreen(
     copy: AppCopy,
     settings: AppSettings,
+    speedrunStats: SpeedrunStats,
     permissions: PermissionStatusUi,
     session: GuideSessionState,
     onToggleLanguage: () -> Unit,
     onStartOrStopGuide: () -> Unit,
     onOpenGame: () -> Unit,
+    onResetSpeedrunStats: () -> Unit,
     onGrantOverlay: () -> Unit,
     onGrantNotification: () -> Unit,
     onGrantAutoTap: () -> Unit,
@@ -391,6 +398,15 @@ fun HomeScreen(
                     }
                 }
 
+                // Tool #4: Speedrun Telemetry & Live Board Difficulty Analyzer Card
+                SpeedrunTelemetryCard(
+                    stats = speedrunStats,
+                    session = session,
+                    isHinglish = settings.language == AppLanguage.HINGLISH,
+                    accentColor = activeAccent,
+                    onReset = onResetSpeedrunStats
+                )
+
                 // Permission Status Card
                 Card(
                     shape = RoundedCornerShape(20.dp),
@@ -659,6 +675,212 @@ private fun ToolTileCard(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpeedrunTelemetryCard(
+    stats: SpeedrunStats,
+    session: GuideSessionState,
+    isHinglish: Boolean,
+    accentColor: Color,
+    onReset: () -> Unit
+) {
+    val liveReport = remember(session.lastDetectedBoard, session.lastSolveResult) {
+        val board = session.lastDetectedBoard
+        val sol = session.lastSolveResult
+        if (board != null && sol != null && board.board.arrows.isNotEmpty()) {
+            TurboEtaEstimator.analyzeBoard(board, sol)
+        } else {
+            null
+        }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_speedrun_telemetry_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = accentColor.copy(alpha = 0.16f),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Speed,
+                                contentDescription = "Speedrun Telemetry",
+                                tint = accentColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = if (isHinglish) "Speedrun & Board Analyzer" else "Speedrun & Board Analyzer",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (isHinglish) "Ultra Turbo Personal Records" else "Ultra Turbo Personal Records",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (stats.levelsCleared > 0) {
+                    TextButton(
+                        onClick = onReset,
+                        modifier = Modifier.testTag("reset_speedrun_stats_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Reset Stats",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isHinglish) "Reset" else "Reset",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TelemetryMetricPill(
+                    label = if (isHinglish) "Levels" else "Levels",
+                    value = stats.levelsCleared.toString(),
+                    accent = accentColor,
+                    modifier = Modifier.weight(1f)
+                )
+                TelemetryMetricPill(
+                    label = if (isHinglish) "Best Time" else "Best PB",
+                    value = TurboEtaEstimator.formatDurationPrecise(stats.bestClearTimeMs),
+                    accent = accentColor,
+                    modifier = Modifier.weight(1f)
+                )
+                TelemetryMetricPill(
+                    label = if (isHinglish) "Peak Pace" else "Peak/sec",
+                    value = if (stats.peakArrowsPerSec > 0f) {
+                        String.format("%.1f/s", stats.peakArrowsPerSec)
+                    } else {
+                        "--"
+                    },
+                    accent = accentColor,
+                    modifier = Modifier.weight(1f)
+                )
+                TelemetryMetricPill(
+                    label = if (isHinglish) "Arrows" else "Arrows",
+                    value = stats.totalArrowsCleared.toString(),
+                    accent = accentColor,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (liveReport != null) {
+                val estMs = TurboEtaEstimator.estimateRemainingMs(
+                    remainingArrows = liveReport.totalArrows,
+                    remainingWaves = liveReport.waveDepth,
+                    isUltraTurbo = true
+                )
+                val badgeColor = when (liveReport.rating) {
+                    BoardDifficultyRating.EASY -> Color(0xFF22C55E)
+                    BoardDifficultyRating.MEDIUM -> Color(0xFF38BDF8)
+                    BoardDifficultyRating.HARD -> Color(0xFFF59E0B)
+                    BoardDifficultyRating.INSANE -> Color(0xFFEF4444)
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = badgeColor.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${liveReport.rating.labelEn}  |  ${liveReport.waveDepth} Waves  |  Key +${liveReport.maxUnblockImpact}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = badgeColor
+                        )
+                        Text(
+                            text = "ETA ${TurboEtaEstimator.formatEtaCompact(estMs)}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TelemetryMetricPill(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = accent,
+                maxLines = 1
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
             )
         }
     }

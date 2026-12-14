@@ -14,6 +14,9 @@ data class GuideSessionState(
     val isAutoScanEnabled: Boolean = false,
     val isAutoTapEnabled: Boolean = false,
     val isTurboModeEnabled: Boolean = false,
+    val isAutoChainEnabled: Boolean = false,
+    val isStandbyNextLevel: Boolean = false,
+    val liveEtaLabel: String? = null,
     val isOverlayPaused: Boolean = false,
     val isScanning: Boolean = false,
     val activeMode: HighlightMode = HighlightMode.SHOW_ALL_SAFE,
@@ -50,6 +53,9 @@ class GuideRuntimeStore {
                 isAutoScanEnabled = if (!running) false else it.isAutoScanEnabled,
                 isAutoTapEnabled = if (!running) false else it.isAutoTapEnabled,
                 isTurboModeEnabled = if (!running) false else it.isTurboModeEnabled,
+                isAutoChainEnabled = if (!running) false else it.isAutoChainEnabled,
+                isStandbyNextLevel = if (!running) false else it.isStandbyNextLevel,
+                liveEtaLabel = if (!running) null else it.liveEtaLabel,
                 isOverlayPaused = if (!running) false else it.isOverlayPaused,
                 isScanning = if (!running) false else it.isScanning
             )
@@ -69,7 +75,30 @@ class GuideRuntimeStore {
     }
 
     fun setTurboModeEnabled(enabled: Boolean) {
-        _state.update { it.copy(isTurboModeEnabled = enabled) }
+        _state.update {
+            it.copy(
+                isTurboModeEnabled = enabled,
+                isStandbyNextLevel = if (!enabled) false else it.isStandbyNextLevel,
+                liveEtaLabel = if (!enabled && !it.isAutoTapEnabled) null else it.liveEtaLabel
+            )
+        }
+    }
+
+    fun setAutoChainEnabled(enabled: Boolean) {
+        _state.update {
+            it.copy(
+                isAutoChainEnabled = enabled,
+                isStandbyNextLevel = if (!enabled) false else it.isStandbyNextLevel
+            )
+        }
+    }
+
+    fun setStandbyNextLevel(standby: Boolean) {
+        _state.update { it.copy(isStandbyNextLevel = standby) }
+    }
+
+    fun setLiveEtaLabel(label: String?) {
+        _state.update { it.copy(liveEtaLabel = label) }
     }
 
     fun setOverlayPaused(paused: Boolean) {
@@ -77,7 +106,9 @@ class GuideRuntimeStore {
             it.copy(
                 isOverlayPaused = paused,
                 isAutoTapEnabled = if (paused) false else it.isAutoTapEnabled,
-                isTurboModeEnabled = if (paused) false else it.isTurboModeEnabled
+                isTurboModeEnabled = if (paused) false else it.isTurboModeEnabled,
+                isStandbyNextLevel = if (paused) false else it.isStandbyNextLevel,
+                liveEtaLabel = if (paused) null else it.liveEtaLabel
             )
         }
     }

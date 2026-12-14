@@ -39,6 +39,9 @@ data class AppSettings(
     val showStepNumbers: Boolean = true,
     val showBlockedOutlines: Boolean = false,
     val showExitPaths: Boolean = false,
+    val shakeToStopEnabled: Boolean = true,
+    val hapticFeedbackEnabled: Boolean = true,
+    val stealthMiniOrbEnabled: Boolean = false,
     val darkTheme: Boolean = true,
     val hasCompletedOnboarding: Boolean = false
 ) {
@@ -54,4 +57,12 @@ data class CalibrationProfile(
     val gridRows: Int = 7,
     val gridCols: Int = 7,
     val useManualCrop: Boolean = false
+)
+
+data class SpeedrunStats(
+    val levelsCleared: Int = 0,
+    val totalArrowsCleared: Int = 0,
+    val bestClearTimeMs: Long = 0L,
+    val lastClearTimeMs: Long = 0L,
+    val peakArrowsPerSec: Float = 0f
 )

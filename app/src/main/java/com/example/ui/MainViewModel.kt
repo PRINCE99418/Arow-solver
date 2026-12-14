@@ -14,6 +14,7 @@ import com.example.data.CalibrationProfile
 import com.example.data.GuideSessionState
 import com.example.data.HighlightColorPreset
 import com.example.data.HighlightMode
+import com.example.data.SpeedrunStats
 import com.example.vision.DetectionOutcome
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -49,6 +50,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = AppSettings()
+    )
+
+    val speedrunStats: StateFlow<SpeedrunStats> = settingsRepo.speedrunStats.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = SpeedrunStats()
     )
 
     val sessionState: StateFlow<GuideSessionState> = runtimeStore.state
@@ -148,6 +155,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setShowExitPaths(show) }
     }
 
+    fun setShakeToStopEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setShakeToStopEnabled(enabled) }
+    }
+
+    fun setHapticFeedbackEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setHapticFeedbackEnabled(enabled) }
+    }
+
+    fun setStealthMiniOrbEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setStealthMiniOrbEnabled(enabled) }
+    }
+
     fun setDarkTheme(dark: Boolean) {
         viewModelScope.launch { settingsRepo.setDarkTheme(dark) }
     }
@@ -203,6 +222,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.resetCalibration(_resolutionKey.value)
             onFinished()
+        }
+    }
+
+    fun resetSpeedrunStats() {
+        viewModelScope.launch {
+            settingsRepo.resetSpeedrunStats()
         }
     }
 
