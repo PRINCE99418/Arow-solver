@@ -45,6 +45,7 @@ class OverlayController(
 
     private var screenW = context.resources.displayMetrics.widthPixels
     private var screenH = context.resources.displayMetrics.heightPixels
+    private var dockedRight = false
 
     fun show(realWidthPx: Int, realHeightPx: Int): Boolean {
         if (!Settings.canDrawOverlays(context)) return false
@@ -79,6 +80,8 @@ class OverlayController(
 
         if (bubbleView == null) {
             val density = context.resources.displayMetrics.density
+            val edgeMargin = (10 * density).toInt()
+            dockedRight = false
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -89,24 +92,47 @@ class OverlayController(
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = (12 * density).toInt()
-                y = (screenH * 0.24f).toInt()
+                x = edgeMargin
+                // Place cleanly in the empty white margin above the board (clear of arrows & pause button!)
+                y = (screenH * 0.145f).toInt().coerceAtLeast((52 * density).toInt())
             }
 
             val bView = FloatingBubbleView(
                 context = context,
                 onDragBy = { dx, dy ->
+                    val v = bubbleView ?: return@FloatingBubbleView
                     val p = bubbleParams ?: return@FloatingBubbleView
-                    p.x = (p.x + dx).coerceIn(0, (screenW - (56 * density).toInt()).coerceAtLeast(0))
-                    p.y = (p.y + dy).coerceIn((28 * density).toInt(), (screenH - (96 * density).toInt()).coerceAtLeast(100))
-                    runCatching { windowManager.updateViewLayout(bubbleView, p) }
+                    if (!v.isAttachedToWindow) return@FloatingBubbleView
+                    val loc = IntArray(2)
+                    // Switch from END gravity to START on first horizontal drag step so finger tracking is 1:1.
+                    if ((p.gravity and Gravity.END) == Gravity.END) {
+                        v.getLocationOnScreen(loc)
+                        p.gravity = Gravity.TOP or Gravity.START
+                        p.x = loc[0]
+                    }
+                    val maxX = (screenW - v.width.coerceAtLeast((52 * density).toInt())).coerceAtLeast(0)
+                    val minY = (28 * density).toInt()
+                    val maxY = (screenH - (72 * density).toInt()).coerceAtLeast(minY + 48)
+                    p.x = (p.x + dx).coerceIn(0, maxX)
+                    p.y = (p.y + dy).coerceIn(minY, maxY)
+                    runCatching { windowManager.updateViewLayout(v, p) }
                 },
                 onDragFinished = {
+                    val v = bubbleView ?: return@FloatingBubbleView
                     val p = bubbleParams ?: return@FloatingBubbleView
-                    val margin = (10 * density).toInt()
-                    val snapRight = (screenW - (62 * density).toInt()).coerceAtLeast(margin)
-                    p.x = if (p.x + (26 * density) < screenW / 2f) margin else snapRight
-                    runCatching { windowManager.updateViewLayout(bubbleView, p) }
+                    if (!v.isAttachedToWindow) return@FloatingBubbleView
+                    val loc = IntArray(2)
+                    v.getLocationOnScreen(loc)
+                    val centerX = loc[0] + v.width / 2f
+                    val shouldDockRight = centerX >= screenW / 2f
+                    dockedRight = shouldDockRight
+                    v.setDockedRight(shouldDockRight)
+                    p.gravity = Gravity.TOP or if (shouldDockRight) Gravity.END else Gravity.START
+                    p.x = edgeMargin
+                    val minY = (28 * density).toInt()
+                    val maxY = (screenH - (72 * density).toInt()).coerceAtLeast(minY + 48)
+                    p.y = p.y.coerceIn(minY, maxY)
+                    runCatching { windowManager.updateViewLayout(v, p) }
                 },
                 onScanClick = onScanClick,
                 onToggleTurboClick = onToggleTurboClick,
@@ -140,13 +166,20 @@ class OverlayController(
     }
 
     /**
-     * Temporarily hides ONLY the highlight layer during an explicit full re-scan.
-     * NEVER hides the floating menu bubble, completely eliminating menu flicker!
+     * Temporarily skips drawing the highlight layer during an explicit full re-scan.
+     * Uses View.INVISIBLE (NOT View.GONE) so WindowManager never triggers full layout passes
+     * or hardware layer tear-downs twice per scan!
      */
     fun setHighlightTemporarilyHiddenForCleanScan(hidden: Boolean) {
-        highlightView?.visibility = when {
-            hidden || isPaused -> View.GONE
+        val targetVis = when {
+            isPaused -> View.GONE
+            hidden -> View.INVISIBLE
             else -> View.VISIBLE
+        }
+        highlightView?.let { v ->
+            if (v.visibility != targetVis) {
+                v.visibility = targetVis
+            }
         }
     }
 
@@ -197,15 +230,18 @@ class OverlayController(
         if (realWidthPx > 0) screenW = realWidthPx
         if (realHeightPx > 0) screenH = realHeightPx
 
-        highlightView?.visibility = if (isOverlayPaused) View.GONE else View.VISIBLE
-        highlightView?.updateOverlayState(
-            detected = detectedBoard,
-            result = solveResult,
-            highlightMode = mode,
-            appSettings = settings,
-            realScreenW = screenW,
-            realScreenH = screenH
-        )
+        highlightView?.let { v ->
+            val targetVis = if (isOverlayPaused) View.GONE else View.VISIBLE
+            if (v.visibility != targetVis) v.visibility = targetVis
+            v.updateOverlayState(
+                detected = detectedBoard,
+                result = solveResult,
+                highlightMode = mode,
+                appSettings = settings,
+                realScreenW = screenW,
+                realScreenH = screenH
+            )
+        }
 
         val safeCount = when (solveResult) {
             is SolveResult.Solved -> solveResult.freeNow.size
@@ -238,34 +274,20 @@ class OverlayController(
     }
 
     /**
-     * Sub-millisecond (<0.2ms) partial overlay erase for Ultra Turbo 20ms mode:
-     * Drops only the just-tapped arrow's pixels without reallocating or rebuilding the whole board!
+     * Sub-millisecond (<0.2ms) zero-allocation partial overlay erase for Ultra Turbo 20ms mode:
+     * Drops only the just-tapped arrow's pixels and updates only text counters (NO drawable churn!).
      */
     fun eraseArrowInstant(
         arrowId: Int,
         safeCount: Int,
         remainingCount: Int,
-        isAutoScan: Boolean,
-        isAutoTap: Boolean,
-        isTurbo: Boolean,
-        isAutoChain: Boolean,
-        liveEta: String?,
-        settings: AppSettings
+        liveEta: String?
     ) {
         highlightView?.eraseArrowInstant(arrowId)
-        bubbleView?.updateState(
-            isAutoScan = isAutoScan,
-            isAutoTap = isAutoTap,
-            isTurbo = isTurbo,
-            isAutoChain = isAutoChain,
-            isChainPreview = false,
-            isStandbyNext = false,
-            liveEta = liveEta,
-            isPaused = isPaused,
-            scanning = false,
+        bubbleView?.updateCountsOnly(
             safeArrowCount = safeCount,
             totalRemainingCount = remainingCount,
-            settings = settings
+            liveEta = liveEta
         )
     }
 

@@ -246,14 +246,36 @@ class ZeroFlickerTapTracker(
         primaryColorArgb: Int,
         bubbleExcludeRectBitmap: Rect? = null
     ): TrackResult {
+        val exited = findConfirmedExitedArrowIds(
+            frame = frame,
+            currentBoard = currentBoard,
+            tappedIds = tappedIds,
+            primaryColorArgb = primaryColorArgb,
+            bubbleExcludeRectBitmap = bubbleExcludeRectBitmap
+        ) ?: return TrackResult.NeedsCleanRescan
+        if (exited.isEmpty()) return TrackResult.NoChange
+        return applyRemovedArrows(currentBoard, exited)
+    }
+
+    /**
+     * Ultra-fast pixel-only check safe to execute inside `ScreenCaptureManager.withLatestFrameLock`.
+     * Returns `null` if a clean rescan is needed, empty list if no change, or exact exited arrow IDs.
+     */
+    fun findConfirmedExitedArrowIds(
+        frame: Bitmap,
+        currentBoard: DetectedBoard,
+        tappedIds: Set<Int>,
+        primaryColorArgb: Int,
+        bubbleExcludeRectBitmap: Rect? = null
+    ): List<Int>? {
         if (tappedIds.isEmpty() || currentBoard.board.arrows.isEmpty()) {
-            return TrackResult.NoChange
+            return emptyList()
         }
         val bmpW = frame.width
         val bmpH = frame.height
         val maskW = currentBoard.maskWidth
         val maskH = currentBoard.maskHeight
-        if (maskW <= 0 || maskH <= 0) return TrackResult.NeedsCleanRescan
+        if (maskW <= 0 || maskH <= 0) return null
 
         val crop = currentBoard.maskCropRectBitmap
         val scaleX = crop.width / maskW.toFloat()
@@ -315,11 +337,19 @@ class ZeroFlickerTapTracker(
             }
         }
 
-        if (confirmedExited.isEmpty()) {
-            return TrackResult.NoChange
-        }
+        return confirmedExited
+    }
 
-        val removedSet = confirmedExited.toHashSet()
+    /**
+     * Lock-free graph update & re-solve after [findConfirmedExitedArrowIds] identifies removed arrows.
+     */
+    fun applyRemovedArrows(
+        currentBoard: DetectedBoard,
+        removedIds: List<Int>
+    ): TrackResult {
+        if (removedIds.isEmpty()) return TrackResult.NoChange
+
+        val removedSet = removedIds.toHashSet()
         val survivingArrows = currentBoard.board.arrows.filter { it.id !in removedSet }
         if (survivingArrows.isEmpty()) {
             return TrackResult.NeedsCleanRescan
@@ -363,7 +393,7 @@ class ZeroFlickerTapTracker(
         return TrackResult.ArrowsRemoved(
             updatedBoard = updatedBoard,
             updatedSolution = updatedSolution,
-            removedIds = confirmedExited
+            removedIds = removedIds
         )
     }
 

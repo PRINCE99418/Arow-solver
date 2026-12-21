@@ -56,6 +56,18 @@ class HighlightOverlayView(context: Context) : View(context) {
     private var bestUnblockerCount: Int = 0
     private var chainStepIds: List<Int> = emptyList()
 
+    private data class VisualRebuildKey(
+        val boardRef: DetectedBoard?,
+        val arrowCount: Int,
+        val resultRef: SolveResult?,
+        val mode: HighlightMode,
+        val colorArgb: Int,
+        val glowIntensity: Float,
+        val showBlockedOutlines: Boolean
+    )
+
+    private var lastRebuildKey: VisualRebuildKey? = null
+
     private val pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 900L
         repeatCount = ValueAnimator.INFINITE
@@ -139,14 +151,31 @@ class HighlightOverlayView(context: Context) : View(context) {
         realScreenW: Int,
         realScreenH: Int
     ) {
+        val metricsChanged = (realScreenW > 0 && realScreenW != screenWidthPx) ||
+            (realScreenH > 0 && realScreenH != screenHeightPx)
         detectedBoard = detected
         solveResult = result
         mode = highlightMode
         settings = appSettings
         if (realScreenW > 0) screenWidthPx = realScreenW
         if (realScreenH > 0) screenHeightPx = realScreenH
-        rebuildRecolorBitmaps()
-        invalidate()
+
+        val newKey = VisualRebuildKey(
+            boardRef = detected,
+            arrowCount = detected?.board?.arrows?.size ?: 0,
+            resultRef = result,
+            mode = highlightMode,
+            colorArgb = appSettings.activeHighlightColorInt,
+            glowIntensity = appSettings.glowIntensity,
+            showBlockedOutlines = appSettings.showBlockedOutlines
+        )
+        if (newKey != lastRebuildKey) {
+            lastRebuildKey = newKey
+            rebuildRecolorBitmaps()
+            invalidate()
+        } else if (metricsChanged) {
+            invalidate()
+        }
     }
 
     /**
@@ -156,6 +185,7 @@ class HighlightOverlayView(context: Context) : View(context) {
      */
     fun eraseArrowInstant(arrowId: Int) {
         if (arrowId !in activePrimaryIds) return
+        lastRebuildKey = null
         val board = detectedBoard ?: return
         val bmp = primaryRecolorBitmap
         val buf = primaryPixelBuffer
@@ -236,6 +266,7 @@ class HighlightOverlayView(context: Context) : View(context) {
     }
 
     private fun releaseRecolorBitmaps() {
+        lastRebuildKey = null
         hasPrimaryPixels = false
         hasSecondaryPixels = false
         primaryRecolorBitmap?.recycle()
@@ -370,13 +401,37 @@ class HighlightOverlayView(context: Context) : View(context) {
                 if (id in 1..maxPriId) priLut[id] = true
             }
             val (bmp, outPixels) = ensurePrimaryBitmapAndBuffer(w, h)
-            for (i in mask.indices) {
-                val id = mask[i]
-                if (id in 1..maxPriId && priLut[id]) {
-                    outPixels[i] = coreColor
+            var minX = w
+            var maxX = -1
+            var minY = h
+            var maxY = -1
+            for (y in 0 until h) {
+                val row = y * w
+                for (x in 0 until w) {
+                    val idx = row + x
+                    val id = mask[idx]
+                    if (id in 1..maxPriId && priLut[id]) {
+                        outPixels[idx] = coreColor
+                        if (x < minX) minX = x
+                        if (x > maxX) maxX = x
+                        if (y < minY) minY = y
+                        if (y > maxY) maxY = y
+                    }
                 }
             }
-            applyOnePixelHalo(outPixels, w, h, coreColor, haloColor)
+            if (maxX >= minX && maxY >= minY) {
+                applyOnePixelHalo(
+                    pixels = outPixels,
+                    w = w,
+                    h = h,
+                    minX = (minX - 1).coerceAtLeast(1),
+                    maxX = (maxX + 1).coerceAtMost(w - 2),
+                    minY = (minY - 1).coerceAtLeast(1),
+                    maxY = (maxY + 1).coerceAtMost(h - 2),
+                    coreColor = coreColor,
+                    haloColor = haloColor
+                )
+            }
             bmp.setPixels(outPixels, 0, w, 0, 0, w, h)
             hasPrimaryPixels = true
         }
@@ -446,12 +501,17 @@ class HighlightOverlayView(context: Context) : View(context) {
         pixels: IntArray,
         w: Int,
         h: Int,
+        minX: Int,
+        maxX: Int,
+        minY: Int,
+        maxY: Int,
         coreColor: Int,
         haloColor: Int
     ) {
-        for (y in 1 until h - 1) {
+        if (w < 3 || h < 3 || minX > maxX || minY > maxY) return
+        for (y in minY..maxY) {
             val row = y * w
-            for (x in 1 until w - 1) {
+            for (x in minX..maxX) {
                 val idx = row + x
                 if (pixels[idx] == coreColor) continue
                 if (pixels[idx - 1] == coreColor ||

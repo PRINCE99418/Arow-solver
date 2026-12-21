@@ -622,12 +622,7 @@ class GuideForegroundService : Service() {
                         arrowId = target.arrowId,
                         safeCount = (waveFreeIds.size - tappedInWave.size - skippedIds.size).coerceAtLeast(0),
                         remainingCount = (totalArrows - tappedInWave.size).coerceAtLeast(0),
-                        isAutoScan = app.runtimeStore.state.value.isAutoScanEnabled,
-                        isAutoTap = false,
-                        isTurbo = false,
-                        isAutoChain = app.runtimeStore.state.value.isAutoChainEnabled,
-                        liveEta = null,
-                        settings = currentSettings
+                        liveEta = null
                     )
                     delay(ULTRA_TURBO_TAP_DELAY_MS)
                 }
@@ -980,6 +975,7 @@ class GuideForegroundService : Service() {
             var wavesSinceCleanScan = 0
             var previousCleanArrowCount = Int.MAX_VALUE
             var stagnantCleanScans = 0
+            var consecutivePhantomAborts = 0
             var runStartUptimeMs = SystemClock.uptimeMillis()
             var totalClearedInRun = 0
             var cachedWaveCount = 1
@@ -1129,7 +1125,6 @@ class GuideForegroundService : Service() {
                 var tapsDoneThisWave = 0
                 val totalWaveBoardArrows = waveSnapshotBoard.board.arrows.size
                 val bubbleRect = overlayController.getBubbleScreenRect()
-                val autoChainActive = app.runtimeStore.state.value.isAutoChainEnabled
 
                 while (isActive &&
                     app.runtimeStore.state.value.isTurboModeEnabled &&
@@ -1147,15 +1142,22 @@ class GuideForegroundService : Service() {
                     }
 
                     val primaryHighlighted = overlayController.getHighlightedPrimaryIds()
-                    val target = safeTapSelector.selectNextSafeTarget(
-                        detectedBoard = waveSnapshotBoard,
-                        solveResult = waveSnapshotSolution,
-                        highlightedPrimaryIds = primaryHighlighted.intersect(waveFreeIds),
-                        realScreenW = captureManager.realWidthPx,
-                        realScreenH = captureManager.realHeightPx,
-                        bubbleScreenRect = bubbleRect,
-                        excludedIds = tappedInWave + abortedPhantomIds
-                    ) ?: break
+                    val eligibleSet = primaryHighlighted.intersect(waveFreeIds)
+                    val excludedSnapshot = HashSet<Int>(tappedInWave.size + abortedPhantomIds.size).apply {
+                        addAll(tappedInWave)
+                        addAll(abortedPhantomIds)
+                    }
+                    val target = withContext(Dispatchers.Default) {
+                        safeTapSelector.selectNextSafeTarget(
+                            detectedBoard = waveSnapshotBoard,
+                            solveResult = waveSnapshotSolution,
+                            highlightedPrimaryIds = eligibleSet,
+                            realScreenW = captureManager.realWidthPx,
+                            realScreenH = captureManager.realHeightPx,
+                            bubbleScreenRect = bubbleRect,
+                            excludedIds = excludedSnapshot
+                        )
+                    } ?: break
 
                     if (!ArrowAutoTapService.isTapsArmed()) break
 
@@ -1173,12 +1175,7 @@ class GuideForegroundService : Service() {
                             arrowId = target.arrowId,
                             safeCount = (waveFreeIds.size - tappedInWave.size - abortedPhantomIds.size).coerceAtLeast(0),
                             remainingCount = (totalWaveBoardArrows - tappedInWave.size).coerceAtLeast(0),
-                            isAutoScan = true,
-                            isAutoTap = true,
-                            isTurbo = true,
-                            isAutoChain = autoChainActive,
-                            liveEta = currentEtaLabel,
-                            settings = currentSettings
+                            liveEta = currentEtaLabel
                         )
                         needsFullCleanScan = true
                         break
@@ -1202,6 +1199,7 @@ class GuideForegroundService : Service() {
                     tappedInWave.add(target.arrowId)
                     tapsDoneThisWave++
                     totalClearedInRun++
+                    consecutivePhantomAborts = 0
 
                     val remainingAfterTap = (totalWaveBoardArrows - tappedInWave.size).coerceAtLeast(0)
                     currentEtaLabel = refreshLiveEta(
@@ -1212,17 +1210,12 @@ class GuideForegroundService : Service() {
                         runElapsedMs = SystemClock.uptimeMillis() - runStartUptimeMs
                     )
 
-                    // Instant 0.1ms partial overlay erase (<16ms VSync -> <20ms render!)
+                    // Instant 0.1ms ZERO-allocation partial overlay erase (<16ms VSync -> <20ms render!)
                     overlayController.eraseArrowInstant(
                         arrowId = target.arrowId,
                         safeCount = (waveFreeIds.size - tappedInWave.size - abortedPhantomIds.size).coerceAtLeast(0),
                         remainingCount = remainingAfterTap,
-                        isAutoScan = true,
-                        isAutoTap = true,
-                        isTurbo = true,
-                        isAutoChain = autoChainActive,
-                        liveEta = currentEtaLabel,
-                        settings = currentSettings
+                        liveEta = currentEtaLabel
                     )
 
                     // True 20ms Ultra Turbo cadence — blazing fast while leaving touch responsive!
@@ -1233,6 +1226,14 @@ class GuideForegroundService : Service() {
 
                 if (tapsDoneThisWave == 0) {
                     if (abortedPhantomIds.isNotEmpty() || needsFullCleanScan) {
+                        consecutivePhantomAborts++
+                        if (consecutivePhantomAborts >= 3) {
+                            emergencyStopAllAutomation(
+                                hinglishToast = "Board color sync mismatch — Scan Now dabake dobara try karo.",
+                                englishToast = "Board sync mismatch — tap Scan Now and retry."
+                            )
+                            break
+                        }
                         needsFullCleanScan = true
                         delay(40L)
                         continue
@@ -1324,10 +1325,11 @@ class GuideForegroundService : Service() {
         tappedIds: Set<Int>
     ): TurboConfirmOutcome {
         val start = System.currentTimeMillis()
-        val result = withContext(Dispatchers.Default) {
+        // Step 1: Ultra-fast pixel-only check under frameLock (<0.2ms, ZERO solver inside lock!)
+        val exitedIds = withContext(Dispatchers.Default) {
             captureManager.withLatestFrameLock { frame ->
                 val bubbleRectInBitmap = computeBubbleRectInt(frame.width, frame.height)
-                app.tapTracker.confirmTappedArrowsExited(
+                app.tapTracker.findConfirmedExitedArrowIds(
                     frame = frame,
                     currentBoard = waveSnapshotBoard,
                     tappedIds = tappedIds,
@@ -1337,6 +1339,12 @@ class GuideForegroundService : Service() {
             }
         } ?: return TurboConfirmOutcome.NEEDS_CLEAN_RESCAN
 
+        if (exitedIds.isEmpty()) return TurboConfirmOutcome.NO_CHANGE
+
+        // Step 2: Lock-free graph update & re-solve on Dispatchers.Default!
+        val result = withContext(Dispatchers.Default) {
+            app.tapTracker.applyRemovedArrows(waveSnapshotBoard, exitedIds)
+        }
         val elapsed = System.currentTimeMillis() - start
         return when (result) {
             is ZeroFlickerTapTracker.TrackResult.ArrowsRemoved -> {
@@ -1609,7 +1617,7 @@ class GuideForegroundService : Service() {
                     val distBlendBg = abs(r - blendedBgR) + abs(g - blendedBgG) + abs(b - blendedBgB)
                     val distEmpty = min(distRawBg, distBlendBg)
 
-                    if (distPresent < distEmpty * 0.85f && distPresent < 160) {
+                    if (distPresent < distEmpty * 0.94f && distPresent < 190) {
                         inkPixels++
                         if (inkPixels >= 2) return@withLatestFrameLock true
                     }
@@ -1775,12 +1783,21 @@ class GuideForegroundService : Service() {
         waitForMotionSettle: Boolean = true,
         fastMode: Boolean = false
     ) {
-        if (!scanMutex.tryLock()) return
+        if (!scanMutex.tryLock()) {
+            if (isAutoScan) return
+            // Manual user Scan: wait briefly for any running auto-scan to finish instead of ignoring!
+            val waited = kotlinx.coroutines.withTimeoutOrNull(1400L) {
+                scanMutex.lock()
+                true
+            } ?: false
+            if (!waited) return
+        }
         try {
             val startTime = System.currentTimeMillis()
+            captureManager.refreshDisplayMetrics()
             if (collapseMenuIfOpen && overlayController.isMenuExpanded()) {
                 overlayController.collapseMenu()
-                delay(if (fastMode) 80L else 110L)
+                delay(if (fastMode) 75L else 100L)
             }
             if (!isAutoScan) {
                 app.runtimeStore.setScanning(true)
@@ -1789,11 +1806,13 @@ class GuideForegroundService : Service() {
 
             val hadVisibleHighlights = !app.runtimeStore.state.value.isOverlayPaused &&
                 overlayController.hasVisibleHighlights()
+            val liveHudRect = computeBubbleRectInt(captureManager.realWidthPx, captureManager.realHeightPx)
             overlayController.setHighlightTemporarilyHiddenForCleanScan(true)
             val bitmap = captureManager.captureCleanSettledFrame(
                 hadVisibleOverlay = hadVisibleHighlights,
                 waitForMotionSettle = waitForMotionSettle,
-                fastMode = fastMode
+                fastMode = fastMode,
+                excludeRectBitmap = liveHudRect
             )
             overlayController.setHighlightTemporarilyHiddenForCleanScan(false)
 

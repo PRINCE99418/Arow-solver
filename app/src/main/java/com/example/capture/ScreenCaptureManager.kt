@@ -42,6 +42,9 @@ class ScreenCaptureManager(
 
     private val frameLock = Any()
     private var latestFrame: Bitmap? = null
+    private var scratchWriteFrame: Bitmap? = null
+    private var rowCopyBytes: ByteArray? = null
+    private var rowCopyPixels: IntArray? = null
 
     @Volatile
     private var latestFrameUptimeMs: Long = 0L
@@ -101,41 +104,110 @@ class ScreenCaptureManager(
 
     private fun drainLatestImageIntoCache(reader: ImageReader) {
         val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
-        val bmp = try {
-            val planes = image.planes
-            val buffer = planes[0].buffer
-            val pixelStride = planes[0].pixelStride
-            val rowStride = planes[0].rowStride
-            val rowPadding = rowStride - pixelStride * image.width
+        try {
+            val width = image.width
+            val height = image.height
+            if (width <= 0 || height <= 0) return
 
-            val rawWidth = image.width + rowPadding / pixelStride
-            val rawBitmap = Bitmap.createBitmap(
-                rawWidth,
-                image.height,
-                Bitmap.Config.ARGB_8888
-            )
-            rawBitmap.copyPixelsFromBuffer(buffer)
+            val plane = image.planes[0]
+            val buffer = plane.buffer
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            val rowPadding = rowStride - pixelStride * width
 
-            if (rawWidth != image.width) {
-                val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, image.width, image.height)
-                rawBitmap.recycle()
-                cropped
-            } else {
-                rawBitmap
+            // Grab the spare ping-pong buffer (outside frameLock during copy so readers never stall!).
+            val targetBmp = synchronized(frameLock) {
+                var spare = scratchWriteFrame
+                if (spare == null || spare.isRecycled || spare.width != width || spare.height != height) {
+                    spare?.recycle()
+                    spare = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                }
+                scratchWriteFrame = null
+                spare
             }
-        } catch (_: Exception) {
-            null
+
+            val copied = try {
+                buffer.rewind()
+                if (rowPadding == 0 && pixelStride == 4) {
+                    targetBmp.copyPixelsFromBuffer(buffer)
+                } else {
+                    copyStridedRgbaIntoBitmap(buffer, targetBmp, width, height, pixelStride, rowStride)
+                }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+
+            synchronized(frameLock) {
+                if (copied) {
+                    val previousLatest = latestFrame
+                    latestFrame = targetBmp
+                    latestFrameUptimeMs = SystemClock.uptimeMillis()
+                    latestFrameSeq++
+                    // Recycle the previous latest frame into scratchWriteFrame for zero-allocation reuse!
+                    if (previousLatest != null && !previousLatest.isRecycled &&
+                        previousLatest.width == width && previousLatest.height == height
+                    ) {
+                        scratchWriteFrame?.recycle()
+                        scratchWriteFrame = previousLatest
+                    } else {
+                        previousLatest?.recycle()
+                    }
+                } else {
+                    scratchWriteFrame?.recycle()
+                    scratchWriteFrame = targetBmp
+                }
+            }
         } finally {
-            image.close()
+            runCatching { image.close() }
+        }
+    }
+
+    /**
+     * Copies a row-padded RGBA_8888 Image plane straight into a reusable width*height ARGB_8888
+     * Bitmap with zero full-screen temporary bitmap allocations (prevents MIUI/MTK GC freeze storms!).
+     */
+    private fun copyStridedRgbaIntoBitmap(
+        buffer: java.nio.ByteBuffer,
+        dest: Bitmap,
+        width: Int,
+        height: Int,
+        pixelStride: Int,
+        rowStride: Int
+    ) {
+        var rowBytes = rowCopyBytes
+        if (rowBytes == null || rowBytes.size < rowStride) {
+            rowBytes = ByteArray(rowStride)
+            rowCopyBytes = rowBytes
+        }
+        var rowPixels = rowCopyPixels
+        if (rowPixels == null || rowPixels.size < width) {
+            rowPixels = IntArray(width)
+            rowCopyPixels = rowPixels
         }
 
-        if (bmp != null) {
-            synchronized(frameLock) {
-                latestFrame?.recycle()
-                latestFrame = bmp
-                latestFrameUptimeMs = SystemClock.uptimeMillis()
-                latestFrameSeq++
+        val limit = buffer.limit()
+        for (y in 0 until height) {
+            val rowStart = y * rowStride
+            if (rowStart >= limit) break
+            val bytesToRead = (limit - rowStart).coerceAtMost(rowStride)
+            buffer.position(rowStart)
+            buffer.get(rowBytes, 0, bytesToRead)
+
+            var offset = 0
+            for (x in 0 until width) {
+                if (offset + 3 < bytesToRead) {
+                    val r = rowBytes[offset].toInt() and 0xFF
+                    val g = rowBytes[offset + 1].toInt() and 0xFF
+                    val b = rowBytes[offset + 2].toInt() and 0xFF
+                    val a = rowBytes[offset + 3].toInt() and 0xFF
+                    rowPixels[x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                } else {
+                    rowPixels[x] = 0xFF000000.toInt()
+                }
+                offset += pixelStride
             }
+            dest.setPixels(rowPixels, 0, width, 0, y, width, 1)
         }
     }
 
@@ -175,9 +247,9 @@ class ScreenCaptureManager(
     suspend fun captureFrame(requireFreshFrame: Boolean = false): Bitmap? = withContext(Dispatchers.Default) {
         if (requireFreshFrame) {
             val startSeq = latestFrameSeq
-            val deadline = SystemClock.uptimeMillis() + 180L
+            val deadline = SystemClock.uptimeMillis() + 140L
             while (latestFrameSeq == startSeq && SystemClock.uptimeMillis() < deadline) {
-                delay(20L)
+                delay(16L)
             }
         } else if (latestFrame == null) {
             val deadline = SystemClock.uptimeMillis() + 260L
@@ -194,99 +266,120 @@ class ScreenCaptureManager(
      * Must be called IMMEDIATELY AFTER hiding the highlight overlay:
      * 1. Overlay-Clear Barrier: if highlights were visible, waits until SurfaceFlinger delivers a
      *    fresh post-hide frame (guaranteed overlay-free!).
-     * 2. Motion-Settle Barrier: when [waitForMotionSettle] is true, verifies two consecutive frames
-     *    have zero board-area animation (so sliding/exiting arrows are NEVER captured mid-air in
-     *    empty white space as phantom arrows!).
+     * 2. Motion-Settle Barrier: when [waitForMotionSettle] is true, compares compact sampled grids
+     *    directly from [latestFrame] (ignoring [excludeRectBitmap] so the ticking ETA pill & orb
+     *    NEVER trigger false motion loops!) and waits while any tapped arrow is still sliding mid-air.
      */
     suspend fun captureCleanSettledFrame(
         hadVisibleOverlay: Boolean,
         waitForMotionSettle: Boolean = true,
-        fastMode: Boolean = false
+        fastMode: Boolean = false,
+        excludeRectBitmap: android.graphics.Rect? = null
     ): Bitmap? = withContext(Dispatchers.Default) {
         val hideUptimeMs = SystemClock.uptimeMillis()
         val seqAtHide = latestFrameSeq
 
         // Barrier 1: Ensure SurfaceFlinger has composited and delivered the post-hide frame.
         if (hadVisibleOverlay) {
-            val baseWaitMs = if (fastMode) 20L else 55L
-            val maxWaitMs = if (fastMode) 110L else 260L
+            val baseWaitMs = if (fastMode) 18L else 42L
+            val maxWaitMs = if (fastMode) 95L else 210L
             val pollMs = if (fastMode) 10L else 16L
             val postHideDeadline = hideUptimeMs + maxWaitMs
             delay(baseWaitMs)
             while (SystemClock.uptimeMillis() < postHideDeadline) {
-                if (latestFrameUptimeMs >= hideUptimeMs + (if (fastMode) 16L else 25L) &&
+                if (latestFrameUptimeMs >= hideUptimeMs + (if (fastMode) 14L else 22L) &&
                     latestFrameSeq > seqAtHide
                 ) {
                     break
                 }
                 delay(pollMs)
             }
-            delay(if (fastMode) 12L else 25L)
+            delay(if (fastMode) 10L else 18L)
         } else {
-            delay(if (fastMode) 20L else 55L)
+            delay(if (fastMode) 16L else 40L)
         }
 
-        var frameA = peekLatestFrameCopy() ?: run {
-            delay(if (fastMode) 40L else 100L)
-            peekLatestFrameCopy()
-        } ?: return@withContext null
+        if (latestFrame == null) {
+            delay(if (fastMode) 40L else 90L)
+            if (latestFrame == null) return@withContext null
+        }
 
         if (!waitForMotionSettle) {
-            return@withContext frameA
+            return@withContext peekLatestFrameCopy()
         }
 
-        // Barrier 2: Verify the board is 100% still (zero arrows sliding mid-flight!).
-        val maxSettleChecks = if (fastMode) 3 else 5
-        val settleStepMs = if (fastMode) 40L else 115L
-        for (check in 0 until maxSettleChecks) {
-            delay(settleStepMs)
-            val frameB = peekLatestFrameCopy() ?: break
-            val movingSamples = countMovingBoardSamples(frameA, frameB)
-            if (movingSamples <= 8) {
-                frameA.recycle()
-                return@withContext frameB
+        // Barrier 2: Compare tiny sampled RGB grids (ZERO extra 10MB Bitmap copies!).
+        val initialGrid = sampleBoardGridLocked(excludeRectBitmap)
+        val maxSettleChecks = if (fastMode) 3 else 4
+        val settleStepMs = if (fastMode) 36L else 95L
+        if (initialGrid != null) {
+            var prevGrid: IntArray = initialGrid
+            for (check in 0 until maxSettleChecks) {
+                val seqBefore = latestFrameSeq
+                delay(settleStepMs)
+                // If SurfaceFlinger didn't emit a single new frame, the screen is 100% static!
+                if (latestFrameSeq == seqBefore) {
+                    break
+                }
+                val nextGrid = sampleBoardGridLocked(excludeRectBitmap) ?: break
+                val movingSamples = countMovingGridSamples(prevGrid, nextGrid)
+                if (movingSamples <= 8) {
+                    break
+                }
+                prevGrid = nextGrid
             }
-            // An arrow or screen animation is still moving — keep waiting until it settles!
-            frameA.recycle()
-            frameA = frameB
         }
 
-        frameA
+        peekLatestFrameCopy()
     }
 
-    /**
-     * Fast sampled RGB diff over the puzzle board zone (16%..78% height, 4%..96% width).
-     * Takes <1.5ms on 1080x2400 bitmaps and reliably detects any sliding arrow in mid-flight!
-     */
-    private fun countMovingBoardSamples(a: Bitmap, b: Bitmap): Int {
-        if (a.width != b.width || a.height != b.height || a.isRecycled || b.isRecycled) {
-            return Int.MAX_VALUE
-        }
-        val w = a.width
-        val h = a.height
-        val minX = (w * 0.04f).toInt()
-        val maxX = (w * 0.96f).toInt()
-        val minY = (h * 0.16f).toInt()
-        val maxY = (h * 0.78f).toInt()
-        val step = (w / 64).coerceAtLeast(12)
+    private fun sampleBoardGridLocked(excludeRectBitmap: android.graphics.Rect?): IntArray? {
+        return withLatestFrameLock { frame ->
+            val w = frame.width
+            val h = frame.height
+            if (w <= 0 || h <= 0) return@withLatestFrameLock null
 
-        var changed = 0
-        var y = minY
-        while (y < maxY) {
-            var x = minX
-            while (x < maxX) {
-                val p1 = a.getPixel(x, y)
-                val p2 = b.getPixel(x, y)
-                val diff = abs(((p1 shr 16) and 0xFF) - ((p2 shr 16) and 0xFF)) +
-                    abs(((p1 shr 8) and 0xFF) - ((p2 shr 8) and 0xFF)) +
-                    abs((p1 and 0xFF) - (p2 and 0xFF))
-                if (diff > 32) {
-                    changed++
-                    if (changed > 12) return changed
+            val minX = (w * 0.04f).toInt()
+            val maxX = (w * 0.96f).toInt()
+            val minY = (h * 0.16f).toInt()
+            val maxY = (h * 0.78f).toInt()
+            val step = (w / 48).coerceAtLeast(16)
+            val cols = ((maxX - minX) / step) + 1
+            val rows = ((maxY - minY) / step) + 1
+            val out = IntArray(cols * rows)
+
+            var idx = 0
+            var y = minY
+            while (y < maxY && idx < out.size) {
+                var x = minX
+                while (x < maxX && idx < out.size) {
+                    out[idx++] = if (excludeRectBitmap != null && excludeRectBitmap.contains(x, y)) {
+                        -1 // Sentinel: skip ticking HUD / bubble pixels!
+                    } else {
+                        frame.getPixel(x, y)
+                    }
+                    x += step
                 }
-                x += step
+                y += step
             }
-            y += step
+            out
+        }
+    }
+
+    private fun countMovingGridSamples(a: IntArray, b: IntArray): Int {
+        val len = minOf(a.size, b.size)
+        var changed = 0
+        for (i in 0 until len) {
+            val p1 = a[i]
+            val p2 = b[i]
+            if (p1 == -1 || p2 == -1) continue
+            val diff = abs(((p1 shr 16) and 0xFF) - ((p2 shr 16) and 0xFF)) +
+                abs(((p1 shr 8) and 0xFF) - ((p2 shr 8) and 0xFF)) +
+                abs((p1 and 0xFF) - (p2 and 0xFF))
+            if (diff > 32) {
+                changed++
+                if (changed > 12) return changed
+            }
         }
         return changed
     }
@@ -329,6 +422,10 @@ class ScreenCaptureManager(
         synchronized(frameLock) {
             latestFrame?.recycle()
             latestFrame = null
+            scratchWriteFrame?.recycle()
+            scratchWriteFrame = null
+            rowCopyBytes = null
+            rowCopyPixels = null
             latestFrameUptimeMs = 0L
             latestFrameSeq = 0L
         }
