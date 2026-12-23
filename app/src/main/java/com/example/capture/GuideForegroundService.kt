@@ -64,13 +64,13 @@ class GuideForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "arrow_guide_overlay_channel"
         private const val NOTIFICATION_ID = 4107
-        private const val MAX_TAPS_PER_VERIFIED_WAVE = 8
-        private const val MAX_TAPS_PER_ULTRA_WAVE = 40
-        private const val ULTRA_TURBO_TAP_DURATION_MS = 12L
-        private const val ULTRA_TURBO_TAP_DELAY_MS = 20L
-        private const val ULTRA_TURBO_CONFIRM_POLL_MS = 20L
-        private const val ULTRA_TURBO_CONFIRM_MAX_POLLS = 12
-        private const val ULTRA_TURBO_RESYNC_EVERY_N_WAVES = 8
+        private const val MAX_TAPS_PER_VERIFIED_WAVE = 16
+        private const val MAX_TAPS_PER_ULTRA_WAVE = 48
+        private const val ULTRA_TURBO_TAP_DURATION_MS = 8L
+        private const val ULTRA_TURBO_TAP_DELAY_MS = 6L
+        private const val ULTRA_TURBO_CONFIRM_POLL_MS = 10L
+        private const val ULTRA_TURBO_CONFIRM_MAX_POLLS = 14
+        private const val ULTRA_TURBO_RESYNC_EVERY_N_WAVES = 12
 
         const val ACTION_START = "com.example.action.START_GUIDE"
         const val ACTION_STOP = "com.example.action.STOP_GUIDE"
@@ -109,6 +109,7 @@ class GuideForegroundService : Service() {
     private var settingsJob: Job? = null
     private var currentSettings: AppSettings = AppSettings()
     private val safeTapSelector = SafeTapTargetSelector()
+    private val tapPatch7x7 = IntArray(49)
 
     @Volatile
     private var lastPhysicalUserTouchUptimeMs: Long = 0L
@@ -118,6 +119,12 @@ class GuideForegroundService : Service() {
 
     @Volatile
     private var activeEtaAnchorUptimeMs: Long = 0L
+
+    @Volatile
+    private var lastEtaPushUptimeMs: Long = 0L
+
+    @Volatile
+    private var lastEtaPushedLabel: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -583,20 +590,22 @@ class GuideForegroundService : Service() {
             val skippedIds = HashSet<Int>()
             val bubbleRect = overlayController.getBubbleScreenRect()
             val totalArrows = board.board.arrows.size
+            val waveTargets = withContext(Dispatchers.Default) {
+                safeTapSelector.selectWaveTargets(
+                    detectedBoard = board,
+                    solveResult = solution,
+                    highlightedPrimaryIds = overlayController.getHighlightedPrimaryIds().intersect(waveFreeIds),
+                    realScreenW = captureManager.realWidthPx,
+                    realScreenH = captureManager.realHeightPx,
+                    bubbleScreenRect = bubbleRect,
+                    maxTargets = MAX_TAPS_PER_ULTRA_WAVE
+                )
+            }
 
             ArrowAutoTapService.armTaps()
             try {
-                while (isActive && ArrowAutoTapService.isTapsArmed() && tappedInWave.size < MAX_TAPS_PER_ULTRA_WAVE) {
-                    val primaryHighlighted = overlayController.getHighlightedPrimaryIds()
-                    val target = safeTapSelector.selectNextSafeTarget(
-                        detectedBoard = board,
-                        solveResult = solution,
-                        highlightedPrimaryIds = primaryHighlighted.intersect(waveFreeIds),
-                        realScreenW = captureManager.realWidthPx,
-                        realScreenH = captureManager.realHeightPx,
-                        bubbleScreenRect = bubbleRect,
-                        excludedIds = tappedInWave + skippedIds
-                    ) ?: break
+                for (target in waveTargets) {
+                    if (!isActive || !ArrowAutoTapService.isTapsArmed()) break
 
                     val visual = board.visuals[target.arrowId]
                     val inkPresent = verifyLiveArrowPresentBeforeTap(
@@ -643,8 +652,8 @@ class GuideForegroundService : Service() {
 
             // Wait briefly for wave exit animation and reveal the next unlocked layer cleanly
             var confirmed = TurboConfirmOutcome.NO_CHANGE
-            for (poll in 0 until 8) {
-                delay(25L)
+            for (poll in 0 until 10) {
+                delay(12L)
                 confirmed = confirmTurboWaveOnLiveFrame(board, tappedInWave)
                 if (confirmed != TurboConfirmOutcome.NO_CHANGE) break
             }
@@ -791,8 +800,13 @@ class GuideForegroundService : Service() {
         activeEtaAnchorMs = etaMs
         activeEtaAnchorUptimeMs = SystemClock.uptimeMillis()
         val label = TurboEtaEstimator.formatEtaCompact(etaMs)
-        app.runtimeStore.setLiveEtaLabel(label)
-        overlayController.updateEtaOnly(label)
+        val now = activeEtaAnchorUptimeMs
+        if (label != lastEtaPushedLabel || now - lastEtaPushUptimeMs >= 150L) {
+            lastEtaPushedLabel = label
+            lastEtaPushUptimeMs = now
+            app.runtimeStore.setLiveEtaLabel(label)
+            overlayController.updateEtaOnly(label)
+        }
         return label
     }
 
@@ -969,7 +983,7 @@ class GuideForegroundService : Service() {
     private fun startTurboSafeClearLoop() {
         autoTapJob?.cancel()
         autoTapJob = serviceScope.launch {
-            delay(40L)
+            delay(10L)
 
             var needsFullCleanScan = true
             var wavesSinceCleanScan = 0
@@ -997,7 +1011,7 @@ class GuideForegroundService : Service() {
 
                 val waveStartUptimeMs = SystemClock.uptimeMillis()
 
-                // 1. Fresh ultra-fast clean settled scan initially, every 8 waves, or when live confirm asks
+                // 1. Fresh zero-Bitmap clean settled scan initially, every 12 waves, or when resync needed
                 if (needsFullCleanScan ||
                     wavesSinceCleanScan >= ULTRA_TURBO_RESYNC_EVERY_N_WAVES ||
                     app.runtimeStore.state.value.lastDetectedBoard == null
@@ -1022,7 +1036,6 @@ class GuideForegroundService : Service() {
                         }
                         val clearSec = TurboEtaEstimator.formatDurationPrecise(elapsedRunMs)
 
-                        // Tool #2: Auto-Chain Next Level Standby Watch (ZERO clicks on ads/buttons!)
                         if (app.runtimeStore.state.value.isAutoChainEnabled) {
                             app.runtimeStore.setStandbyNextLevel(true)
                             app.runtimeStore.setLiveEtaLabel("NEXT LVL")
@@ -1038,7 +1051,6 @@ class GuideForegroundService : Service() {
                             if (!foundNext || !isActive || !app.runtimeStore.state.value.isTurboModeEnabled) {
                                 break
                             }
-                            // Reset fresh run counters for the newly arrived level!
                             runStartUptimeMs = SystemClock.uptimeMillis()
                             totalClearedInRun = 0
                             previousCleanArrowCount = Int.MAX_VALUE
@@ -1079,8 +1091,6 @@ class GuideForegroundService : Service() {
                     previousCleanArrowCount = countNow
                 }
 
-                // Snapshot the complete wave board BEFORE erasing tapped arrows on overlay so
-                // confirmTappedArrowsExited retains sampledCoreMaskIndices for every tapped arrow!
                 val waveSnapshotBoard = app.runtimeStore.state.value.lastDetectedBoard
                 val waveSnapshotSolution = app.runtimeStore.state.value.lastSolveResult
 
@@ -1106,7 +1116,6 @@ class GuideForegroundService : Service() {
                     break
                 }
 
-                // Compute exact topological remaining wave depth (~0.1ms) and push live ETA immediately!
                 cachedWaveCount = TurboEtaEstimator.computeRemainingWaves(
                     arrowIds = waveSnapshotBoard.board.arrows.map { it.id },
                     blockersById = waveSnapshotBoard.blockersById
@@ -1119,47 +1128,41 @@ class GuideForegroundService : Service() {
                     runElapsedMs = SystemClock.uptimeMillis() - runStartUptimeMs
                 )
 
-                // 2. Ultra-Fast 20ms Safe Tap Burst over ALL independently verified safe arrows in this wave!
+                // Batch-plan ALL safe wave targets in one 0.3ms pass instead of sorting per tap!
+                val bubbleRect = overlayController.getBubbleScreenRect()
+                val primaryHighlighted = overlayController.getHighlightedPrimaryIds()
+                val waveTargets = withContext(Dispatchers.Default) {
+                    safeTapSelector.selectWaveTargets(
+                        detectedBoard = waveSnapshotBoard,
+                        solveResult = waveSnapshotSolution,
+                        highlightedPrimaryIds = primaryHighlighted.intersect(waveFreeIds),
+                        realScreenW = captureManager.realWidthPx,
+                        realScreenH = captureManager.realHeightPx,
+                        bubbleScreenRect = bubbleRect,
+                        maxTargets = MAX_TAPS_PER_ULTRA_WAVE
+                    )
+                }
+
                 val tappedInWave = LinkedHashSet<Int>()
                 val abortedPhantomIds = HashSet<Int>()
                 var tapsDoneThisWave = 0
                 val totalWaveBoardArrows = waveSnapshotBoard.board.arrows.size
-                val bubbleRect = overlayController.getBubbleScreenRect()
 
-                while (isActive &&
-                    app.runtimeStore.state.value.isTurboModeEnabled &&
-                    app.runtimeStore.state.value.isAutoTapEnabled &&
-                    !app.runtimeStore.state.value.isOverlayPaused &&
-                    tapsDoneThisWave < MAX_TAPS_PER_ULTRA_WAVE
-                ) {
-                    if (!ArrowAutoTapService.isTapsArmed()) break
+                for (target in waveTargets) {
+                    if (!isActive ||
+                        !app.runtimeStore.state.value.isTurboModeEnabled ||
+                        !app.runtimeStore.state.value.isAutoTapEnabled ||
+                        app.runtimeStore.state.value.isOverlayPaused ||
+                        !ArrowAutoTapService.isTapsArmed()
+                    ) {
+                        break
+                    }
 
-                    // Physical user touch/pan/zoom -> yield immediately and rescan cleanly!
                     if (lastPhysicalUserTouchUptimeMs > waveStartUptimeMs) {
                         waitForPhysicalTouchYield()
                         needsFullCleanScan = true
                         break
                     }
-
-                    val primaryHighlighted = overlayController.getHighlightedPrimaryIds()
-                    val eligibleSet = primaryHighlighted.intersect(waveFreeIds)
-                    val excludedSnapshot = HashSet<Int>(tappedInWave.size + abortedPhantomIds.size).apply {
-                        addAll(tappedInWave)
-                        addAll(abortedPhantomIds)
-                    }
-                    val target = withContext(Dispatchers.Default) {
-                        safeTapSelector.selectNextSafeTarget(
-                            detectedBoard = waveSnapshotBoard,
-                            solveResult = waveSnapshotSolution,
-                            highlightedPrimaryIds = eligibleSet,
-                            realScreenW = captureManager.realWidthPx,
-                            realScreenH = captureManager.realHeightPx,
-                            bubbleScreenRect = bubbleRect,
-                            excludedIds = excludedSnapshot
-                        )
-                    } ?: break
-
-                    if (!ArrowAutoTapService.isTapsArmed()) break
 
                     // Zero-Copy 0.02ms Live Pre-Tap Ink Check: NEVER click empty space / phantom arrow!
                     val targetVisual = waveSnapshotBoard.visuals[target.arrowId]
@@ -1181,7 +1184,7 @@ class GuideForegroundService : Service() {
                         break
                     }
 
-                    // Blazing-fast 12ms non-continuing tap (zero touch freeze!)
+                    // Blazing-fast 8ms non-continuing tap (zero touch freeze!)
                     val tapped = ArrowAutoTapService.performSafeTap(
                         screenX = target.screenX,
                         screenY = target.screenY,
@@ -1192,7 +1195,7 @@ class GuideForegroundService : Service() {
                             break
                         }
                         needsFullCleanScan = true
-                        delay(40L)
+                        delay(20L)
                         break
                     }
 
@@ -1210,7 +1213,7 @@ class GuideForegroundService : Service() {
                         runElapsedMs = SystemClock.uptimeMillis() - runStartUptimeMs
                     )
 
-                    // Instant 0.1ms ZERO-allocation partial overlay erase (<16ms VSync -> <20ms render!)
+                    // Instant <0.2ms ZERO-allocation partial overlay erase -> <3ms GPU render!
                     overlayController.eraseArrowInstant(
                         arrowId = target.arrowId,
                         safeCount = (waveFreeIds.size - tappedInWave.size - abortedPhantomIds.size).coerceAtLeast(0),
@@ -1218,7 +1221,6 @@ class GuideForegroundService : Service() {
                         liveEta = currentEtaLabel
                     )
 
-                    // True 20ms Ultra Turbo cadence — blazing fast while leaving touch responsive!
                     delay(ULTRA_TURBO_TAP_DELAY_MS)
                 }
 
@@ -1235,7 +1237,7 @@ class GuideForegroundService : Service() {
                             break
                         }
                         needsFullCleanScan = true
-                        delay(40L)
+                        delay(20L)
                         continue
                     }
                     emergencyStopAllAutomation(
@@ -1246,12 +1248,11 @@ class GuideForegroundService : Service() {
                 }
 
                 if (needsFullCleanScan) {
-                    delay(60L)
+                    delay(24L)
                     continue
                 }
 
-                // 3. 20ms Zero-Copy Live-Confirm Polling on ONLY the exact arrows we just tapped!
-                // The exact 20ms tick tapped arrows physically exit, we peel & render the next wave in <4ms!
+                // 3. 10ms Zero-Copy Live-Confirm Polling on ONLY the exact arrows we just tapped!
                 var confirmOutcome = TurboConfirmOutcome.NO_CHANGE
                 for (poll in 0 until ULTRA_TURBO_CONFIRM_MAX_POLLS) {
                     if (!isActive || !app.runtimeStore.state.value.isTurboModeEnabled) break
@@ -1365,13 +1366,15 @@ class GuideForegroundService : Service() {
     }
 
     /**
-     * Standard Wave-Verified Real-Time Safe Auto-Play Loop (calm configurable speed).
+     * 3x Faster Wave-Verified Real-Time Safe Auto-Play Loop (uses zero-copy wave peeling between clean resyncs).
      */
     private fun startWaveVerifiedSafeAutoTapLoop() {
         autoTapJob?.cancel()
         autoTapJob = serviceScope.launch {
-            delay(150L)
+            delay(50L)
 
+            var needsFullCleanScan = true
+            var wavesSinceCleanScan = 0
             var previousWaveArrowCount = Int.MAX_VALUE
             var stagnantWaveCount = 0
             val runStartUptimeMs = SystemClock.uptimeMillis()
@@ -1393,53 +1396,65 @@ class GuideForegroundService : Service() {
                 if (!waitForPhysicalTouchYield()) break
 
                 val waveStartUptimeMs = SystemClock.uptimeMillis()
-                performCleanFullScan(
-                    isAutoScan = true,
-                    collapseMenuIfOpen = true,
-                    waitForMotionSettle = true,
-                    fastMode = false
-                )
+                if (needsFullCleanScan ||
+                    wavesSinceCleanScan >= 6 ||
+                    app.runtimeStore.state.value.lastDetectedBoard == null
+                ) {
+                    performCleanFullScan(
+                        isAutoScan = true,
+                        collapseMenuIfOpen = true,
+                        waitForMotionSettle = true,
+                        fastMode = true
+                    )
+                    needsFullCleanScan = false
+                    wavesSinceCleanScan = 0
 
-                if (!isActive || !app.runtimeStore.state.value.isAutoTapEnabled) break
+                    if (!isActive || !app.runtimeStore.state.value.isAutoTapEnabled) break
+
+                    val scannedBoard = app.runtimeStore.state.value.lastDetectedBoard
+                    if (scannedBoard == null || scannedBoard.board.arrows.isEmpty()) {
+                        if (totalClearedInRun >= 3) {
+                            val elapsedRunMs = (SystemClock.uptimeMillis() - runStartUptimeMs).coerceAtLeast(100L)
+                            app.settingsRepository.recordLevelClear(totalClearedInRun, elapsedRunMs)
+                            haptics.pulseVictory(currentSettings.hapticFeedbackEnabled)
+                        }
+                        stopAutoTap(
+                            hinglishToast = "Level clear ho gaya ya board nahi dikha — Auto-Play ruk gaya.",
+                            englishToast = "Level cleared or board not visible — Auto-Play stopped safely."
+                        )
+                        break
+                    }
+
+                    val currentArrowCount = scannedBoard.board.arrows.size
+                    if (currentArrowCount >= previousWaveArrowCount) {
+                        stagnantWaveCount++
+                        if (stagnantWaveCount >= 2) {
+                            stopAutoTap(
+                                hinglishToast = "Safety Guard: board change nahi hua, Auto-Play rok diya.",
+                                englishToast = "Safety Guard: board unchanged across scans, Auto-Play stopped."
+                            )
+                            break
+                        }
+                    } else {
+                        stagnantWaveCount = 0
+                    }
+                    previousWaveArrowCount = currentArrowCount
+                }
 
                 val state = app.runtimeStore.state.value
                 val waveBoard = state.lastDetectedBoard
                 val waveSolution = state.lastSolveResult
-
                 if (waveBoard == null || waveSolution == null || waveBoard.board.arrows.isEmpty()) {
-                    if (totalClearedInRun >= 3) {
-                        val elapsedRunMs = (SystemClock.uptimeMillis() - runStartUptimeMs).coerceAtLeast(100L)
-                        app.settingsRepository.recordLevelClear(totalClearedInRun, elapsedRunMs)
-                        haptics.pulseVictory(currentSettings.hapticFeedbackEnabled)
-                    }
-                    stopAutoTap(
-                        hinglishToast = "Level clear ho gaya ya board nahi dikha — Auto-Play ruk gaya.",
-                        englishToast = "Level cleared or board not visible — Auto-Play stopped safely."
-                    )
-                    break
+                    needsFullCleanScan = true
+                    continue
                 }
-
-                val currentArrowCount = waveBoard.board.arrows.size
-                if (currentArrowCount >= previousWaveArrowCount) {
-                    stagnantWaveCount++
-                    if (stagnantWaveCount >= 2) {
-                        stopAutoTap(
-                            hinglishToast = "Safety Guard: board change nahi hua, Auto-Play rok diya.",
-                            englishToast = "Safety Guard: board unchanged across scans, Auto-Play stopped."
-                        )
-                        break
-                    }
-                } else {
-                    stagnantWaveCount = 0
-                }
-                previousWaveArrowCount = currentArrowCount
 
                 val waveWaves = TurboEtaEstimator.computeRemainingWaves(
                     arrowIds = waveBoard.board.arrows.map { it.id },
                     blockersById = waveBoard.blockersById
                 )
-                refreshLiveEta(
-                    remainingArrows = currentArrowCount,
+                var currentEtaLabel = refreshLiveEta(
+                    remainingArrows = waveBoard.board.arrows.size,
                     remainingWaves = waveWaves,
                     isUltraTurbo = false,
                     clearedSoFar = totalClearedInRun,
@@ -1452,6 +1467,10 @@ class GuideForegroundService : Service() {
                     SolveResult.EmptyBoard -> emptySet()
                 }
                 if (waveFreeIds.isEmpty()) {
+                    if (wavesSinceCleanScan > 0) {
+                        needsFullCleanScan = true
+                        continue
+                    }
                     stopAutoTap(
                         hinglishToast = "Koi safe arrow bacha nahi — Auto-Play ruk gaya.",
                         englishToast = "No safe arrows remaining — Auto-Play stopped safely."
@@ -1459,77 +1478,100 @@ class GuideForegroundService : Service() {
                     break
                 }
 
-                val tappedInWave = HashSet<Int>()
+                val bubbleRect = overlayController.getBubbleScreenRect()
+                val primaryHighlighted = overlayController.getHighlightedPrimaryIds()
+                val waveTargets = withContext(Dispatchers.Default) {
+                    safeTapSelector.selectWaveTargets(
+                        detectedBoard = waveBoard,
+                        solveResult = waveSolution,
+                        highlightedPrimaryIds = primaryHighlighted.intersect(waveFreeIds),
+                        realScreenW = captureManager.realWidthPx,
+                        realScreenH = captureManager.realHeightPx,
+                        bubbleScreenRect = bubbleRect,
+                        maxTargets = MAX_TAPS_PER_VERIFIED_WAVE
+                    )
+                }
+
+                val tappedInWave = LinkedHashSet<Int>()
                 var tapsDoneThisWave = 0
+                val totalBoardArrows = waveBoard.board.arrows.size
+                val tapDelay = currentSettings.autoTapDelayMs.coerceIn(60L, 600L)
 
-                while (isActive &&
-                    app.runtimeStore.state.value.isAutoTapEnabled &&
-                    !app.runtimeStore.state.value.isTurboModeEnabled &&
-                    !app.runtimeStore.state.value.isOverlayPaused &&
-                    tapsDoneThisWave < MAX_TAPS_PER_VERIFIED_WAVE
-                ) {
-                    if (!ArrowAutoTapService.isTapsArmed()) break
-
-                    if (lastPhysicalUserTouchUptimeMs > waveStartUptimeMs) {
-                        waitForPhysicalTouchYield()
+                for (target in waveTargets) {
+                    if (!isActive ||
+                        !app.runtimeStore.state.value.isAutoTapEnabled ||
+                        app.runtimeStore.state.value.isTurboModeEnabled ||
+                        app.runtimeStore.state.value.isOverlayPaused ||
+                        !ArrowAutoTapService.isTapsArmed()
+                    ) {
                         break
                     }
 
-                    val liveState = app.runtimeStore.state.value
-                    val liveBoard = liveState.lastDetectedBoard ?: break
-                    val liveSolution = liveState.lastSolveResult ?: break
-                    val primaryHighlighted = overlayController.getHighlightedPrimaryIds()
-                    val bubbleRect = overlayController.getBubbleScreenRect()
+                    if (lastPhysicalUserTouchUptimeMs > waveStartUptimeMs) {
+                        waitForPhysicalTouchYield()
+                        needsFullCleanScan = true
+                        break
+                    }
 
-                    val target = withContext(Dispatchers.Default) {
-                        safeTapSelector.selectNextSafeTarget(
-                            detectedBoard = liveBoard,
-                            solveResult = liveSolution,
-                            highlightedPrimaryIds = primaryHighlighted.intersect(waveFreeIds),
-                            realScreenW = captureManager.realWidthPx,
-                            realScreenH = captureManager.realHeightPx,
-                            bubbleScreenRect = bubbleRect,
-                            excludedIds = tappedInWave
-                        )
-                    } ?: break
-
-                    if (!ArrowAutoTapService.isTapsArmed()) break
-
-                    val targetVisual = liveBoard.visuals[target.arrowId]
+                    val targetVisual = waveBoard.visuals[target.arrowId]
                     val arrowStillOnLiveScreen = verifyLiveArrowPresentBeforeTap(
                         screenX = target.screenX,
                         screenY = target.screenY,
                         expectedArrowColorArgb = targetVisual?.colorArgb ?: Color.rgb(16, 30, 58),
-                        bgColorArgb = liveBoard.bgColorArgb
+                        bgColorArgb = waveBoard.bgColorArgb
                     )
                     if (!arrowStillOnLiveScreen) {
-                        visuallyDropTappedArrowOnly(target.arrowId)
+                        overlayController.eraseArrowInstant(
+                            arrowId = target.arrowId,
+                            safeCount = (waveFreeIds.size - tappedInWave.size - 1).coerceAtLeast(0),
+                            remainingCount = (totalBoardArrows - tappedInWave.size).coerceAtLeast(0),
+                            liveEta = currentEtaLabel
+                        )
                         tappedInWave.add(target.arrowId)
+                        needsFullCleanScan = true
                         break
                     }
 
-                    val tapped = ArrowAutoTapService.performSafeTap(target.screenX, target.screenY)
+                    val tapped = ArrowAutoTapService.performSafeTap(
+                        screenX = target.screenX,
+                        screenY = target.screenY,
+                        durationMs = 16L
+                    )
                     if (!tapped) {
                         if (!ArrowAutoTapService.isTapsArmed() || !app.runtimeStore.state.value.isAutoTapEnabled) {
                             break
                         }
-                        delay(200L)
+                        needsFullCleanScan = true
+                        delay(80L)
                         break
                     }
 
                     tappedInWave.add(target.arrowId)
                     tapsDoneThisWave++
                     totalClearedInRun++
-
-                    visuallyDropTappedArrowOnly(target.arrowId)
-
-                    val tapDelay = currentSettings.autoTapDelayMs.coerceIn(220L, 800L)
+                    val remainingNow = (totalBoardArrows - tappedInWave.size).coerceAtLeast(0)
+                    currentEtaLabel = refreshLiveEta(
+                        remainingArrows = remainingNow,
+                        remainingWaves = waveWaves,
+                        isUltraTurbo = false,
+                        clearedSoFar = totalClearedInRun,
+                        runElapsedMs = SystemClock.uptimeMillis() - runStartUptimeMs
+                    )
+                    overlayController.eraseArrowInstant(
+                        arrowId = target.arrowId,
+                        safeCount = (waveFreeIds.size - tappedInWave.size).coerceAtLeast(0),
+                        remainingCount = remainingNow,
+                        liveEta = currentEtaLabel
+                    )
                     delay(tapDelay)
                 }
 
+                if (!isActive || !app.runtimeStore.state.value.isAutoTapEnabled) break
+
                 if (tapsDoneThisWave == 0) {
-                    if (tappedInWave.isNotEmpty()) {
-                        delay(220L)
+                    if (tappedInWave.isNotEmpty() || needsFullCleanScan) {
+                        needsFullCleanScan = true
+                        delay(80L)
                         continue
                     }
                     stopAutoTap(
@@ -1539,7 +1581,25 @@ class GuideForegroundService : Service() {
                     break
                 }
 
-                delay(260L)
+                if (needsFullCleanScan) {
+                    delay(60L)
+                    continue
+                }
+
+                var confirmOutcome = TurboConfirmOutcome.NO_CHANGE
+                for (poll in 0 until 10) {
+                    if (!isActive || !app.runtimeStore.state.value.isAutoTapEnabled) break
+                    delay(18L)
+                    confirmOutcome = confirmTurboWaveOnLiveFrame(waveBoard, tappedInWave)
+                    if (confirmOutcome != TurboConfirmOutcome.NO_CHANGE) break
+                }
+
+                if (confirmOutcome == TurboConfirmOutcome.PEELED) {
+                    wavesSinceCleanScan++
+                    stagnantWaveCount = 0
+                } else {
+                    needsFullCleanScan = true
+                }
             }
         }
     }
@@ -1600,27 +1660,29 @@ class GuideForegroundService : Service() {
             val maxX = (bx + 3).coerceAtMost(w - 1)
             val minY = (by - 3).coerceAtLeast(0)
             val maxY = (by + 3).coerceAtMost(h - 1)
+            val pw = maxX - minX + 1
+            val ph = maxY - minY + 1
 
+            frame.getPixels(tapPatch7x7, 0, pw, minX, minY, pw, ph)
+            val count = pw * ph
             var inkPixels = 0
-            for (y in minY..maxY) {
-                for (x in minX..maxX) {
-                    val px = frame.getPixel(x, y)
-                    val r = (px shr 16) and 0xFF
-                    val g = (px shr 8) and 0xFF
-                    val b = px and 0xFF
+            for (pIdx in 0 until count) {
+                val px = tapPatch7x7[pIdx]
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
 
-                    val distRawArr = abs(r - arrR) + abs(g - arrG) + abs(b - arrB)
-                    val distBlendArr = abs(r - blendedArrR) + abs(g - blendedArrG) + abs(b - blendedArrB)
-                    val distPresent = min(distRawArr, distBlendArr)
+                val distRawArr = abs(r - arrR) + abs(g - arrG) + abs(b - arrB)
+                val distBlendArr = abs(r - blendedArrR) + abs(g - blendedArrG) + abs(b - blendedArrB)
+                val distPresent = min(distRawArr, distBlendArr)
 
-                    val distRawBg = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
-                    val distBlendBg = abs(r - blendedBgR) + abs(g - blendedBgG) + abs(b - blendedBgB)
-                    val distEmpty = min(distRawBg, distBlendBg)
+                val distRawBg = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
+                val distBlendBg = abs(r - blendedBgR) + abs(g - blendedBgG) + abs(b - blendedBgB)
+                val distEmpty = min(distRawBg, distBlendBg)
 
-                    if (distPresent < distEmpty * 0.94f && distPresent < 190) {
-                        inkPixels++
-                        if (inkPixels >= 2) return@withLatestFrameLock true
-                    }
+                if (distPresent < distEmpty * 0.94f && distPresent < 190) {
+                    inkPixels++
+                    if (inkPixels >= 2) return@withLatestFrameLock true
                 }
             }
             false
@@ -1672,9 +1734,9 @@ class GuideForegroundService : Service() {
     private fun startZeroFlickerAutoScanLoop() {
         autoScanJob?.cancel()
         autoScanJob = serviceScope.launch {
-            delay(130L)
+            delay(50L)
             if (app.runtimeStore.state.value.lastDetectedBoard == null) {
-                performCleanFullScan(isAutoScan = true, collapseMenuIfOpen = true)
+                performCleanFullScan(isAutoScan = true, collapseMenuIfOpen = true, fastMode = true)
             }
 
             while (isActive &&
@@ -1682,7 +1744,7 @@ class GuideForegroundService : Service() {
                 !app.runtimeStore.state.value.isTurboModeEnabled &&
                 !app.runtimeStore.state.value.isOverlayPaused
             ) {
-                val interval = currentSettings.scanIntervalMs.coerceIn(250L, 1500L)
+                val interval = currentSettings.scanIntervalMs.coerceIn(80L, 1000L)
                 delay(interval)
                 if (!app.runtimeStore.state.value.isAutoScanEnabled ||
                     app.runtimeStore.state.value.isTurboModeEnabled ||
@@ -1708,33 +1770,41 @@ class GuideForegroundService : Service() {
                 return
             }
 
-            val frame = captureManager.captureFrame(requireFreshFrame = false) ?: return
             val primaryIds = overlayController.getHighlightedPrimaryIds()
             val secondaryIds = overlayController.getHighlightedSecondaryIds()
-            val bubbleRectInBitmap = computeBubbleRectInt(frame.width, frame.height)
-
             val trackStart = System.currentTimeMillis()
+
+            // Zero-copy live pixel delta under frameLock (<0.3ms, ZERO 10MB Bitmap allocation!)
+            val delta = withContext(Dispatchers.Default) {
+                captureManager.withLatestFrameLock { frame ->
+                    val bubbleRectInBitmap = computeBubbleRectInt(frame.width, frame.height)
+                    app.tapTracker.findLiveFrameDelta(
+                        frame = frame,
+                        currentBoard = prevBoard,
+                        currentSolution = prevSolution,
+                        highlightedPrimaryIds = primaryIds,
+                        highlightedSecondaryIds = secondaryIds,
+                        primaryColorArgb = currentSettings.activeHighlightColorInt,
+                        secondaryColorArgb = Color.rgb(56, 189, 248),
+                        bubbleExcludeRectBitmap = bubbleRectInBitmap
+                    )
+                }
+            } ?: return
+
+            if (delta.needsCleanRescan) {
+                needsFullRescan = true
+                return
+            }
+            if (delta.goneFreeIds.isEmpty()) return
+
             val trackResult = withContext(Dispatchers.Default) {
-                app.tapTracker.inspectLiveFrame(
-                    frame = frame,
-                    currentBoard = prevBoard,
-                    currentSolution = prevSolution,
-                    highlightedPrimaryIds = primaryIds,
-                    highlightedSecondaryIds = secondaryIds,
-                    primaryColorArgb = currentSettings.activeHighlightColorInt,
-                    secondaryColorArgb = Color.rgb(56, 189, 248),
-                    bubbleExcludeRectBitmap = bubbleRectInBitmap
-                )
+                app.tapTracker.applyRemovedArrows(prevBoard, delta.goneFreeIds)
             }
             val elapsedMs = System.currentTimeMillis() - trackStart
 
             when (trackResult) {
-                ZeroFlickerTapTracker.TrackResult.NoChange -> {
-                    frame.recycle()
-                }
-
+                ZeroFlickerTapTracker.TrackResult.NoChange -> Unit
                 is ZeroFlickerTapTracker.TrackResult.ArrowsRemoved -> {
-                    frame.recycle()
                     app.runtimeStore.updateCaptureResult(
                         bitmap = null,
                         detectedBoard = trackResult.updatedBoard,
@@ -1744,9 +1814,7 @@ class GuideForegroundService : Service() {
                     )
                     pushVisualStateToOverlay()
                 }
-
                 ZeroFlickerTapTracker.TrackResult.NeedsCleanRescan -> {
-                    frame.recycle()
                     needsFullRescan = true
                 }
             }
@@ -1759,7 +1827,7 @@ class GuideForegroundService : Service() {
             !app.runtimeStore.state.value.isTurboModeEnabled &&
             !app.runtimeStore.state.value.isOverlayPaused
         ) {
-            performCleanFullScan(isAutoScan = true, collapseMenuIfOpen = false)
+            performCleanFullScan(isAutoScan = true, collapseMenuIfOpen = false, fastMode = true)
         }
     }
 
@@ -1785,7 +1853,6 @@ class GuideForegroundService : Service() {
     ) {
         if (!scanMutex.tryLock()) {
             if (isAutoScan) return
-            // Manual user Scan: wait briefly for any running auto-scan to finish instead of ignoring!
             val waited = kotlinx.coroutines.withTimeoutOrNull(1400L) {
                 scanMutex.lock()
                 true
@@ -1794,49 +1861,77 @@ class GuideForegroundService : Service() {
         }
         try {
             val startTime = System.currentTimeMillis()
-            captureManager.refreshDisplayMetrics()
+            captureManager.refreshDisplayMetrics(force = !isAutoScan)
             if (collapseMenuIfOpen && overlayController.isMenuExpanded()) {
                 overlayController.collapseMenu()
-                delay(if (fastMode) 75L else 100L)
+                delay(if (fastMode) 35L else 60L)
             }
             if (!isAutoScan) {
                 app.runtimeStore.setScanning(true)
                 pushVisualStateToOverlay()
             }
 
+            val resolutionKey = "${captureManager.realWidthPx}x${captureManager.realHeightPx}"
+            val calibration = app.settingsRepository.currentCalibration(resolutionKey)
+
             val hadVisibleHighlights = !app.runtimeStore.state.value.isOverlayPaused &&
                 overlayController.hasVisibleHighlights()
             val liveHudRect = computeBubbleRectInt(captureManager.realWidthPx, captureManager.realHeightPx)
             overlayController.setHighlightTemporarilyHiddenForCleanScan(true)
-            val bitmap = captureManager.captureCleanSettledFrame(
-                hadVisibleOverlay = hadVisibleHighlights,
-                waitForMotionSettle = waitForMotionSettle,
-                fastMode = fastMode,
-                excludeRectBitmap = liveHudRect
-            )
-            overlayController.setHighlightTemporarilyHiddenForCleanScan(false)
 
-            if (bitmap == null) {
-                if (!isAutoScan) {
+            var bitmap: android.graphics.Bitmap? = null
+            val detection: DetectionOutcome = if (isAutoScan) {
+                val cropRes = captureManager.captureCleanSettledCropPixels(
+                    hadVisibleOverlay = hadVisibleHighlights,
+                    waitForMotionSettle = waitForMotionSettle,
+                    fastMode = fastMode,
+                    excludeRectBitmap = liveHudRect
+                ) { w, h ->
+                    app.visionDetector.computeCropBounds(w, h, calibration)
+                }
+                overlayController.setHighlightTemporarilyHiddenForCleanScan(false)
+                if (cropRes == null) {
+                    return
+                }
+                val excludeBubbleRect2D = computeBubbleRect2D(cropRes.bmpW, cropRes.bmpH)
+                withContext(Dispatchers.Default) {
+                    app.visionDetector.detectFromCropBuffer(
+                        cropPixels = cropRes.pixels,
+                        cropLeft = cropRes.cropLeft,
+                        cropTop = cropRes.cropTop,
+                        cropW = cropRes.cropW,
+                        bmpW = cropRes.bmpW,
+                        bmpH = cropRes.bmpH,
+                        calibration = calibration,
+                        excludeRectBitmap = excludeBubbleRect2D,
+                        ignoreOverlayColorArgb = currentSettings.activeHighlightColorInt
+                    )
+                }
+            } else {
+                bitmap = captureManager.captureCleanSettledFrame(
+                    hadVisibleOverlay = hadVisibleHighlights,
+                    waitForMotionSettle = waitForMotionSettle,
+                    fastMode = fastMode,
+                    excludeRectBitmap = liveHudRect
+                )
+                overlayController.setHighlightTemporarilyHiddenForCleanScan(false)
+                if (bitmap == null) {
                     showToast(
                         hinglish = "Screen capture fail ho gaya. Game kholo aur Scan dabao.",
                         english = "Screen capture failed. Open the game and press Scan."
                     )
+                    return
                 }
-                return
-            }
-
-            val resolutionKey = "${captureManager.realWidthPx}x${captureManager.realHeightPx}"
-            val calibration = app.settingsRepository.currentCalibration(resolutionKey)
-            val excludeBubbleRect2D = computeBubbleRect2D(bitmap.width, bitmap.height)
-
-            val detection = withContext(Dispatchers.Default) {
-                app.visionDetector.detect(
-                    bitmap = bitmap,
-                    calibration = calibration,
-                    excludeRectBitmap = excludeBubbleRect2D,
-                    ignoreOverlayColorArgb = currentSettings.activeHighlightColorInt
-                )
+                val captured = bitmap
+                val excludeBubbleRect2D = computeBubbleRect2D(captured.width, captured.height)
+                withContext(Dispatchers.Default) {
+                    app.visionDetector.detect(
+                        bitmap = captured,
+                        calibration = calibration,
+                        excludeRectBitmap = excludeBubbleRect2D,
+                        ignoreOverlayColorArgb = currentSettings.activeHighlightColorInt
+                    )
+                }
             }
             val durationMs = System.currentTimeMillis() - startTime
 

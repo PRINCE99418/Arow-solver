@@ -157,28 +157,28 @@ object TurboEtaEstimator {
         val safeWaves = remainingWaves.coerceAtLeast(1)
 
         val analyticalMs = if (isUltraTurbo) {
-            val tapTimeMs = remainingArrows * 38L // 12ms stroke + 20ms cadence + ~6ms IPC
-            val waveConfirmMs = safeWaves * 85L   // 20ms live polling + <4ms render
-            val periodicResyncMs = (safeWaves / 8) * 320L
+            val tapTimeMs = remainingArrows * 18L // 8ms stroke + 6ms cadence + ~4ms IPC
+            val waveConfirmMs = safeWaves * 32L   // 10ms live polling + <3ms render
+            val periodicResyncMs = (safeWaves / 12) * 140L
             tapTimeMs + waveConfirmMs + periodicResyncMs
         } else {
-            val perTapMs = autoTapDelayMs.coerceIn(220L, 800L) + 45L
+            val perTapMs = autoTapDelayMs.coerceIn(60L, 600L) + 22L
             val tapTimeMs = remainingArrows * perTapMs
-            val waveScanMs = safeWaves * 520L
+            val waveScanMs = safeWaves * 95L
             tapTimeMs + waveScanMs
         }
 
-        if (clearedSoFar >= 6 && elapsedMs >= 600L) {
+        if (clearedSoFar >= 6 && elapsedMs >= 350L) {
             val observedMsPerArrow = (elapsedMs.toDouble() / clearedSoFar.toDouble())
-                .coerceIn(if (isUltraTurbo) 28.0 else 180.0, if (isUltraTurbo) 350.0 else 1600.0)
+                .coerceIn(if (isUltraTurbo) 12.0 else 55.0, if (isUltraTurbo) 220.0 else 900.0)
             val liveProjectionMs = (remainingArrows * observedMsPerArrow).roundToLong()
             val liveWeight = (clearedSoFar / 18.0).coerceIn(0.25, 0.72)
             return (analyticalMs * (1.0 - liveWeight) + liveProjectionMs * liveWeight)
                 .roundToLong()
-                .coerceAtLeast(200L)
+                .coerceAtLeast(150L)
         }
 
-        return analyticalMs.coerceAtLeast(200L)
+        return analyticalMs.coerceAtLeast(150L)
     }
 
     fun formatEtaCompact(etaMs: Long): String {

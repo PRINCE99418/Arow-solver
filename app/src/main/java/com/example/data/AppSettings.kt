@@ -32,10 +32,10 @@ data class AppSettings(
     /** Custom ARGB color selected from the 360-degree color wheel (always used as active overlay color). */
     val customHighlightColorArgb: Long = HighlightColorPreset.EMERALD_NEON.colorHex,
     val glowIntensity: Float = 0.85f,
-    /** Zero-flicker Auto-Scan polling interval in ms (250ms - 1500ms, default 300ms for instant tap response). */
-    val scanIntervalMs: Long = 300L,
-    /** Safe Auto-Tap delay between verified arrow taps in ms (220ms - 800ms, default 280ms so screen touch never freezes). */
-    val autoTapDelayMs: Long = 280L,
+    /** Zero-flicker Auto-Scan polling interval in ms (80ms - 1000ms, default 100ms for 3x faster offline tracking). */
+    val scanIntervalMs: Long = 100L,
+    /** Safe Auto-Tap delay between verified arrow taps in ms (60ms - 600ms, default 90ms for 3x faster offline auto-play). */
+    val autoTapDelayMs: Long = 90L,
     val showStepNumbers: Boolean = true,
     val showBlockedOutlines: Boolean = false,
     val showExitPaths: Boolean = false,

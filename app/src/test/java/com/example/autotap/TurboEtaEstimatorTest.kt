@@ -32,7 +32,7 @@ class TurboEtaEstimatorTest {
             remainingWaves = 14,
             isUltraTurbo = true
         )
-        assertTrue("Expected Ultra Turbo ETA for 104 arrows to be 3s..15s, got ${etaMs}ms", etaMs in 3_000L..15_000L)
+        assertTrue("Expected Ultra Turbo ETA for 104 arrows to be 1.5s..15s, got ${etaMs}ms", etaMs in 1_500L..15_000L)
         val compact = TurboEtaEstimator.formatEtaCompact(etaMs)
         assertTrue("Compact ETA should end with 's', got $compact", compact.endsWith("s"))
     }

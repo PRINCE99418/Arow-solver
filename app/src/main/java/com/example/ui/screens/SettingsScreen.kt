@@ -312,12 +312,12 @@ fun SettingsScreen(
                                 )
                             }
                             Slider(
-                                value = settings.scanIntervalMs.toFloat().coerceIn(250f, 1500f),
+                                value = settings.scanIntervalMs.toFloat().coerceIn(80f, 1000f),
                                 onValueChange = { raw ->
-                                    val snapped = ((raw / 50f).roundToInt() * 50L).coerceIn(250L, 1500L)
+                                    val snapped = ((raw / 20f).roundToInt() * 20L).coerceIn(80L, 1000L)
                                     onScanIntervalChange(snapped)
                                 },
-                                valueRange = 250f..1500f,
+                                valueRange = 80f..1000f,
                                 colors = SliderDefaults.colors(
                                     thumbColor = activeColor,
                                     activeTrackColor = activeColor
@@ -338,12 +338,12 @@ fun SettingsScreen(
                                 )
                             }
                             Slider(
-                                value = settings.autoTapDelayMs.toFloat().coerceIn(220f, 800f),
+                                value = settings.autoTapDelayMs.toFloat().coerceIn(60f, 600f),
                                 onValueChange = { raw ->
-                                    val snapped = ((raw / 20f).roundToInt() * 20L).coerceIn(220L, 800L)
+                                    val snapped = ((raw / 15f).roundToInt() * 15L).coerceIn(60L, 600L)
                                     onAutoTapDelayChange(snapped)
                                 },
-                                valueRange = 220f..800f,
+                                valueRange = 60f..600f,
                                 colors = SliderDefaults.colors(
                                     thumbColor = MaterialTheme.colorScheme.secondary,
                                     activeTrackColor = MaterialTheme.colorScheme.secondary

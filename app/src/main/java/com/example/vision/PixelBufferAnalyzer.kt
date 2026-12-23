@@ -48,10 +48,22 @@ class PixelBufferAnalyzer {
     )
 
     private class BfsScratch(totalPixels: Int) {
-        val stamp = IntArray(totalPixels)
-        val distA = IntArray(totalPixels)
-        val distB = IntArray(totalPixels)
+        var stamp = IntArray(totalPixels)
+        var distA = IntArray(totalPixels)
+        var distB = IntArray(totalPixels)
         var currentStamp = 0
+
+        fun ensureCapacity(totalPixels: Int) {
+            if (stamp.size < totalPixels) {
+                stamp = IntArray(totalPixels)
+                distA = IntArray(totalPixels)
+                distB = IntArray(totalPixels)
+                currentStamp = 0
+            } else {
+                stamp.fill(0, 0, totalPixels)
+                currentStamp = 0
+            }
+        }
 
         fun nextStamp(): Int {
             currentStamp++
@@ -61,6 +73,81 @@ class PixelBufferAnalyzer {
             }
             return currentStamp
         }
+    }
+
+    private class AnalyzerScratch {
+        var workPixels = IntArray(0)
+        var fgMask = BooleanArray(0)
+        var distMap = IntArray(0)
+        var rawLabels = IntArray(0)
+        var compQueue = IntArray(0)
+        var compCollector = IntArray(0)
+        var gridStamp = IntArray(0)
+        var gridStampGen = 0
+        var bfsQueue = IntArray(0)
+        val bfsScratch = BfsScratch(0)
+
+        fun prepare(totalPixels: Int) {
+            if (workPixels.size < totalPixels) workPixels = IntArray(totalPixels)
+            if (fgMask.size < totalPixels) fgMask = BooleanArray(totalPixels) else java.util.Arrays.fill(fgMask, 0, totalPixels, false)
+            if (distMap.size < totalPixels) distMap = IntArray(totalPixels)
+            if (rawLabels.size < totalPixels) rawLabels = IntArray(totalPixels) else java.util.Arrays.fill(rawLabels, 0, totalPixels, 0)
+            if (compQueue.size < totalPixels) compQueue = IntArray(totalPixels)
+            if (compCollector.size < totalPixels) compCollector = IntArray(totalPixels)
+            bfsScratch.ensureCapacity(totalPixels)
+        }
+
+        fun ensureBfsQueue(needed: Int) {
+            if (bfsQueue.size < needed) bfsQueue = IntArray(needed)
+        }
+
+        fun ensureGridStamp(cellCount: Int): Int {
+            if (gridStamp.size < cellCount) {
+                gridStamp = IntArray(cellCount)
+                gridStampGen = 1
+            } else {
+                gridStampGen++
+                if (gridStampGen == Int.MAX_VALUE) {
+                    java.util.Arrays.fill(gridStamp, 0, cellCount, 0)
+                    gridStampGen = 1
+                }
+            }
+            return gridStampGen
+        }
+    }
+
+    private val scratchHolder = ThreadLocal.withInitial { AnalyzerScratch() }
+
+    /**
+     * Computes exact bitmap crop bounds for a given frame size & calibration profile so callers
+     * can copy only the board band instead of all 2.6M screen pixels.
+     */
+    fun computeCropBounds(
+        bmpW: Int,
+        bmpH: Int,
+        calibration: CalibrationProfile?
+    ): IntArray {
+        val manualCal = calibration?.takeIf { it.useManualCrop }
+        val initialCrop = if (manualCal != null) {
+            Rect2D(
+                left = (manualCal.leftFrac * bmpW).coerceIn(0f, bmpW - 16f),
+                top = (manualCal.topFrac * bmpH).coerceIn(0f, bmpH - 16f),
+                right = (manualCal.rightFrac * bmpW).coerceIn(16f, bmpW.toFloat()),
+                bottom = (manualCal.bottomFrac * bmpH).coerceIn(16f, bmpH.toFloat())
+            )
+        } else {
+            Rect2D(
+                left = bmpW * 0.02f,
+                top = bmpH * 0.16f,
+                right = bmpW * 0.98f,
+                bottom = bmpH * 0.78f
+            )
+        }
+        val cropLeft = initialCrop.left.toInt().coerceIn(0, bmpW - 16)
+        val cropTop = initialCrop.top.toInt().coerceIn(0, bmpH - 16)
+        val cropRight = initialCrop.right.toInt().coerceIn(cropLeft + 16, bmpW)
+        val cropBottom = initialCrop.bottom.toInt().coerceIn(cropTop + 16, bmpH)
+        return intArrayOf(cropLeft, cropTop, cropRight, cropBottom)
     }
 
     fun analyze(
@@ -74,58 +161,86 @@ class PixelBufferAnalyzer {
         if (bmpW < 100 || bmpH < 100 || fullPixels.size < bmpW * bmpH) {
             return DetectionOutcome.BoardNotFound("Frame too small.")
         }
+        return analyzeRegion(
+            regionPixels = fullPixels,
+            regionLeft = 0,
+            regionTop = 0,
+            regionStride = bmpW,
+            bmpW = bmpW,
+            bmpH = bmpH,
+            calibration = calibration,
+            excludeRectBitmap = excludeRectBitmap,
+            ignoreOverlayColorArgb = ignoreOverlayColorArgb
+        )
+    }
 
-        val useManual = calibration?.useManualCrop == true
-        val initialCrop = if (useManual && calibration != null) {
-            Rect2D(
-                left = (calibration.leftFrac * bmpW).coerceIn(0f, bmpW - 16f),
-                top = (calibration.topFrac * bmpH).coerceIn(0f, bmpH - 16f),
-                right = (calibration.rightFrac * bmpW).coerceIn(16f, bmpW.toFloat()),
-                bottom = (calibration.bottomFrac * bmpH).coerceIn(16f, bmpH.toFloat())
-            )
-        } else {
-            Rect2D(
-                left = bmpW * 0.02f,
-                top = bmpH * 0.16f,
-                right = bmpW * 0.98f,
-                bottom = bmpH * 0.78f
-            )
+    fun analyzeRegion(
+        regionPixels: IntArray,
+        regionLeft: Int,
+        regionTop: Int,
+        regionStride: Int,
+        bmpW: Int,
+        bmpH: Int,
+        calibration: CalibrationProfile?,
+        excludeRectBitmap: Rect2D? = null,
+        ignoreOverlayColorArgb: Int? = null
+    ): DetectionOutcome {
+        if (bmpW < 100 || bmpH < 100 || regionStride <= 0) {
+            return DetectionOutcome.BoardNotFound("Frame too small.")
         }
 
-        val cropLeft = initialCrop.left.toInt().coerceIn(0, bmpW - 16)
-        val cropTop = initialCrop.top.toInt().coerceIn(0, bmpH - 16)
-        val cropRight = initialCrop.right.toInt().coerceIn(cropLeft + 16, bmpW)
-        val cropBottom = initialCrop.bottom.toInt().coerceIn(cropTop + 16, bmpH)
+        val useManual = calibration?.useManualCrop == true
+        val bounds = computeCropBounds(bmpW, bmpH, calibration)
+        val cropLeft = bounds[0]
+        val cropTop = bounds[1]
+        val cropRight = bounds[2]
+        val cropBottom = bounds[3]
         val cropW = cropRight - cropLeft
         val cropH = cropBottom - cropTop
 
-        val maxWorkW = 1080
+        val maxWorkW = 640
         val scale = min(1f, maxWorkW.toFloat() / cropW.toFloat())
         val workW = (cropW * scale).roundToInt().coerceAtLeast(32)
         val workH = (cropH * scale).roundToInt().coerceAtLeast(32)
         val totalPixels = workW * workH
 
-        val workPixels = IntArray(totalPixels)
+        val scratch = scratchHolder.get() ?: AnalyzerScratch()
+        scratch.prepare(totalPixels)
+
+        val workPixels = scratch.workPixels
         val invScaleX = cropW.toFloat() / workW.toFloat()
         val invScaleY = cropH.toFloat() / workH.toFloat()
+        val maxRelRow = ((regionPixels.size / regionStride) - 1).coerceAtLeast(0)
+        val maxRelX = (regionStride - 1).coerceAtLeast(0)
+        val bufLen = regionPixels.size
         for (wy in 0 until workH) {
-            val sy = (cropTop + (wy * invScaleY).toInt()).coerceIn(0, bmpH - 1)
-            val srcRow = sy * bmpW
+            val sy = (cropTop + (wy * invScaleY).toInt()).coerceIn(regionTop, bmpH - 1)
+            val relY = (sy - regionTop).coerceIn(0, maxRelRow)
+            val srcRow = relY * regionStride
             val dstRow = wy * workW
-            for (wx in 0 until workW) {
-                val sx = (cropLeft + (wx * invScaleX).toInt()).coerceIn(0, bmpW - 1)
-                workPixels[dstRow + wx] = fullPixels[srcRow + sx]
+            if (srcRow + maxRelX < bufLen) {
+                for (wx in 0 until workW) {
+                    val sx = (cropLeft + (wx * invScaleX).toInt()).coerceIn(regionLeft, bmpW - 1)
+                    val relX = (sx - regionLeft).coerceIn(0, maxRelX)
+                    workPixels[dstRow + wx] = regionPixels[srcRow + relX]
+                }
+            } else {
+                for (wx in 0 until workW) {
+                    val sx = (cropLeft + (wx * invScaleX).toInt()).coerceIn(regionLeft, bmpW - 1)
+                    val relX = (sx - regionLeft).coerceIn(0, maxRelX)
+                    val srcIdx = srcRow + relX
+                    workPixels[dstRow + wx] = if (srcIdx < bufLen) regionPixels[srcIdx] else 0xFFFFFFFF.toInt()
+                }
             }
         }
 
-        val bgColor = estimateBackgroundColor(workPixels)
+        val bgColor = estimateBackgroundColor(workPixels, totalPixels)
         val bgR = (bgColor shr 16) and 0xFF
         val bgG = (bgColor shr 8) and 0xFF
         val bgB = bgColor and 0xFF
         val bgLuma = (299 * bgR + 587 * bgG + 114 * bgB) / 1000
         val isLightCanvas = bgLuma >= 175
 
-        // Convert optional floating-bubble exclusion rect into work-buffer coordinates with padding.
         val exMinX = if (excludeRectBitmap != null) {
             ((excludeRectBitmap.left - cropLeft) * scale).toInt() - 10
         } else Int.MAX_VALUE
@@ -139,8 +254,6 @@ class PixelBufferAnalyzer {
             ((excludeRectBitmap.bottom - cropTop) * scale).toInt() + 10
         } else Int.MIN_VALUE
 
-        // Precompute the exact RGB produced if our own translucent highlight overlay (alpha ~0.72)
-        // ever lingered over EMPTY background — used to guarantee zero self-feeding phantom arrows!
         val hasGhostGuard = ignoreOverlayColorArgb != null
         val ghostR: Int
         val ghostG: Int
@@ -163,47 +276,48 @@ class PixelBufferAnalyzer {
             ghostLuma = 0
         }
 
-        val fgMask = BooleanArray(totalPixels)
+        val fgMask = scratch.fgMask
         var fgCount = 0
-        for (i in 0 until totalPixels) {
-            if (excludeRectBitmap != null) {
-                val wx = i % workW
-                val wy = i / workW
-                if (wx in exMinX..exMaxX && wy in exMinY..exMaxY) {
-                    continue
+        val hasExclude = excludeRectBitmap != null
+        for (wy in 0 until workH) {
+            val rowOff = wy * workW
+            val rowInExY = hasExclude && wy in exMinY..exMaxY
+            for (wx in 0 until workW) {
+                if (rowInExY && wx in exMinX..exMaxX) continue
+
+                val i = rowOff + wx
+                val c = workPixels[i]
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                val luma = (299 * r + 587 * g + 114 * b) / 1000
+
+                if (hasGhostGuard) {
+                    val distToGhost = abs(r - ghostR) + abs(g - ghostG) + abs(b - ghostB)
+                    val looksLikeEmptyGhost = if (isLightCanvas) {
+                        distToGhost <= 56 && luma >= ghostLuma - 22
+                    } else {
+                        distToGhost <= 56 && luma <= ghostLuma + 22
+                    }
+                    if (looksLikeEmptyGhost) continue
                 }
-            }
 
-            val c = workPixels[i]
-            val r = (c shr 16) and 0xFF
-            val g = (c shr 8) and 0xFF
-            val b = c and 0xFF
-            val luma = (299 * r + 587 * g + 114 * b) / 1000
-
-            // Reject pixels that closely match our own translucent overlay painted on empty background.
-            if (hasGhostGuard) {
-                val distToGhost = abs(r - ghostR) + abs(g - ghostG) + abs(b - ghostB)
-                val looksLikeEmptyGhost = if (isLightCanvas) {
-                    distToGhost <= 56 && luma >= ghostLuma - 22
+                val isInk = if (isLightCanvas) {
+                    val darkEnough = luma <= bgLuma - 72
+                    val maxCh = max(r, max(g, b))
+                    val minCh = min(r, min(g, b))
+                    val saturatedColorStroke = (maxCh - minCh >= 62) && luma < 178
+                    darkEnough || saturatedColorStroke
                 } else {
-                    distToGhost <= 56 && luma <= ghostLuma + 22
+                    val brightEnough = luma >= bgLuma + 68
+                    val dist = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
+                    brightEnough || dist >= 165
                 }
-                if (looksLikeEmptyGhost) continue
-            }
 
-            val isInk = if (isLightCanvas) {
-                val darkEnough = luma <= bgLuma - 72
-                val saturatedColorStroke = (max(r, max(g, b)) - min(r, min(g, b)) >= 62) && luma < 178
-                darkEnough || saturatedColorStroke
-            } else {
-                val brightEnough = luma >= bgLuma + 68
-                val dist = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
-                brightEnough || dist >= 165
-            }
-
-            if (isInk) {
-                fgMask[i] = true
-                fgCount++
+                if (isInk) {
+                    fgMask[i] = true
+                    fgCount++
+                }
             }
         }
 
@@ -212,11 +326,21 @@ class PixelBufferAnalyzer {
             return DetectionOutcome.BoardNotFound("Ink density out of range ($fgRatio).")
         }
 
-        val distMap = computeChamferDistance(fgMask, workW, workH)
-        val rawLabels = IntArray(totalPixels)
-        val rawComponents = extractConnectedComponents(workPixels, fgMask, rawLabels, workW, workH)
+        val distMap = scratch.distMap
+        computeChamferDistanceInPlace(fgMask, distMap, workW, workH)
+        val rawLabels = scratch.rawLabels
+        val rawComponents = extractConnectedComponents(
+            pixels = workPixels,
+            fgMask = fgMask,
+            labels = rawLabels,
+            queue = scratch.compQueue,
+            collector = scratch.compCollector,
+            w = workW,
+            h = workH,
+            totalPixels = totalPixels
+        )
 
-        val minArea = max(24, totalPixels / 55000)
+        val minArea = max(14, totalPixels / 55000)
         val maxArea = totalPixels / 5
         val validComponents = rawComponents.filter { comp ->
             val area = comp.pixels.size
@@ -224,7 +348,7 @@ class PixelBufferAnalyzer {
             val hRatio = comp.height.toFloat() / workH.toFloat()
             val maxDim = max(comp.width, comp.height)
             area in minArea..maxArea &&
-                maxDim >= max(10, (workW * 0.012f).toInt()) &&
+                maxDim >= max(8, (workW * 0.012f).toInt()) &&
                 wRatio < 0.85f &&
                 hRatio < 0.85f
         }
@@ -253,8 +377,6 @@ class PixelBufferAnalyzer {
         val medianMeanDistScaled = sampleDists[sampleDists.size / 2].coerceAtLeast(3)
         val estimatedStrokeWidth = ((medianMeanDistScaled / 3f) * 2.5f).coerceIn(3f, 26f)
 
-        // Reject solid non-arrow UI blobs (such as floating overlay bubbles, circular icons, or menu boxes).
-        // Real puzzle arrows are thin 1D strokes, whereas solid buttons/bubbles have huge chamfer thickness!
         val arrowOnlyComponents = ArrayList<RawComponent>(validComponents.size)
         for ((idx, comp) in validComponents.withIndex()) {
             val meanD = meanDistByComp[idx]
@@ -263,7 +385,7 @@ class PixelBufferAnalyzer {
             val fillRatio = comp.pixels.size.toFloat() / boxArea.toFloat()
 
             val isSolidUiBlob =
-                (meanD > medianMeanDistScaled * 2.4f && comp.pixels.size > 1200) ||
+                (meanD > medianMeanDistScaled * 2.4f && comp.pixels.size > 900) ||
                     (maxD > (estimatedStrokeWidth * 3f * 2.8f).toInt() && fillRatio > 0.35f)
 
             val isGhostOverlayComp = if (hasGhostGuard) {
@@ -305,10 +427,10 @@ class PixelBufferAnalyzer {
         val boardWorkW = (boardMaxX - boardMinX + 1).coerceAtLeast(16)
         val boardWorkH = (boardMaxY - boardMinY + 1).coerceAtLeast(16)
 
-        val (gridRows, gridCols) = if (useManual && calibration != null) {
+        val (gridRows, gridCols) = if (useManual) {
             calibration.gridRows.coerceIn(3, 48) to calibration.gridCols.coerceIn(3, 48)
         } else {
-            val estPitch = (estimatedStrokeWidth * 4.4f).coerceAtLeast(16f)
+            val estPitch = (estimatedStrokeWidth * 4.4f).coerceAtLeast(14f)
             val cols = (boardWorkW / estPitch).roundToInt().coerceIn(4, 42)
             val rows = (boardWorkH / estPitch).roundToInt().coerceIn(4, 48)
             rows to cols
@@ -333,13 +455,16 @@ class PixelBufferAnalyzer {
             bottom = toBmpY((boardMaxY + 1).toFloat())
         )
 
-        val scratch = BfsScratch(totalPixels)
         val maxCompSize = finalComponents.maxOf { it.pixels.size } + 8
-        val bfsQueue = IntArray(maxCompSize)
+        scratch.ensureBfsQueue(maxCompSize)
+        val bfsScratch = scratch.bfsScratch
+        val bfsQueue = scratch.bfsQueue
 
         val headAnalyses = HashMap<Int, HeadAnalysis>(finalComponents.size * 2)
         val arrows = ArrayList<Arrow>(finalComponents.size)
         val visuals = LinkedHashMap<Int, DetectedArrowVisual>(finalComponents.size * 2)
+        val minCoreDist = min(6, max(3, (estimatedStrokeWidth * 0.85f).roundToInt()))
+        val gridCellCount = gridRows * gridCols
 
         for (comp in finalComponents) {
             val headInfo = analyzeArrowHeadAndDirection(
@@ -349,34 +474,43 @@ class PixelBufferAnalyzer {
                 workW = workW,
                 workH = workH,
                 strokeWidth = estimatedStrokeWidth,
-                scratch = scratch,
+                scratch = bfsScratch,
                 bfsQueue = bfsQueue
             )
             headAnalyses[comp.id] = headInfo
 
-            val cellSet = LinkedHashSet<GridCell>()
+            val cellGen = scratch.ensureGridStamp(gridCellCount)
+            val gridStamp = scratch.gridStamp
+            val cellsList = ArrayList<GridCell>(16)
             for (p in comp.pixels) {
                 val px = p % workW
                 val py = p / workW
                 val col = ((px - boardMinX) / cellWorkW).toInt().coerceIn(0, gridCols - 1)
                 val row = ((py - boardMinY) / cellWorkH).toInt().coerceIn(0, gridRows - 1)
-                cellSet.add(GridCell(row, col))
+                val cellKey = row * gridCols + col
+                if (gridStamp[cellKey] != cellGen) {
+                    gridStamp[cellKey] = cellGen
+                    cellsList.add(GridCell(row, col))
+                }
             }
-            val headCell = GridCell(
-                row = ((headInfo.headCenterY - boardMinY) / cellWorkH).toInt().coerceIn(0, gridRows - 1),
-                col = ((headInfo.headCenterX - boardMinX) / cellWorkW).toInt().coerceIn(0, gridCols - 1)
-            )
-            if (headCell !in cellSet) cellSet.add(headCell)
+            val headRow = ((headInfo.headCenterY - boardMinY) / cellWorkH).toInt().coerceIn(0, gridRows - 1)
+            val headCol = ((headInfo.headCenterX - boardMinX) / cellWorkW).toInt().coerceIn(0, gridCols - 1)
+            val headCell = GridCell(row = headRow, col = headCol)
+            val headCellKey = headRow * gridCols + headCol
+            if (gridStamp[headCellKey] != cellGen) {
+                gridStamp[headCellKey] = cellGen
+                cellsList.add(headCell)
+            }
 
             val arrow = Arrow(
                 id = comp.id,
-                cells = cellSet.toList(),
+                cells = cellsList,
                 head = headCell,
                 direction = headInfo.direction
             )
             arrows.add(arrow)
 
-            val sampledCore = sampleCorePixels(comp, distMap, maxSamples = 32)
+            val sampledCore = sampleCorePixels(comp, distMap, minCoreDist = minCoreDist, maxSamples = 32)
 
             visuals[comp.id] = DetectedArrowVisual(
                 arrow = arrow,
@@ -398,7 +532,8 @@ class PixelBufferAnalyzer {
                 colorArgb = comp.colorArgb,
                 confidence = headInfo.confidence,
                 pixelCount = comp.pixels.size,
-                sampledCoreMaskIndices = sampledCore
+                sampledCoreMaskIndices = sampledCore,
+                maskPixelIndices = comp.pixels
             )
         }
 
@@ -436,21 +571,33 @@ class PixelBufferAnalyzer {
         )
         return DetectionOutcome.Found(detected)
     }
-
-    private fun sampleCorePixels(comp: RawComponent, distMap: IntArray, maxSamples: Int): IntArray {
+    private fun sampleCorePixels(
+        comp: RawComponent,
+        distMap: IntArray,
+        minCoreDist: Int,
+        maxSamples: Int
+    ): IntArray {
         val pixels = comp.pixels
         if (pixels.isEmpty()) return IntArray(0)
-        // Prefer solid interior pixels (dist >= 6, i.e., >= 2px from background) so anti-aliasing never confuses tracking.
         val interior = ArrayList<Int>(min(pixels.size, 256))
         for (p in pixels) {
-            if (distMap[p] >= 6) interior.add(p)
+            if (distMap[p] >= minCoreDist) interior.add(p)
         }
-        val source = if (interior.size >= 8) interior else pixels.asList()
-        if (source.size <= maxSamples) return source.toIntArray()
+        val useInterior = interior.size >= 8
+        val sourceSize = if (useInterior) interior.size else pixels.size
+        if (sourceSize <= maxSamples) {
+            return if (useInterior) interior.toIntArray() else pixels.copyOf()
+        }
         val out = IntArray(maxSamples)
-        val step = source.size.toFloat() / maxSamples.toFloat()
-        for (i in 0 until maxSamples) {
-            out[i] = source[(i * step).toInt().coerceIn(0, source.size - 1)]
+        val step = sourceSize.toFloat() / maxSamples.toFloat()
+        if (useInterior) {
+            for (i in 0 until maxSamples) {
+                out[i] = interior[(i * step).toInt().coerceIn(0, sourceSize - 1)]
+            }
+        } else {
+            for (i in 0 until maxSamples) {
+                out[i] = pixels[(i * step).toInt().coerceIn(0, sourceSize - 1)]
+            }
         }
         return out
     }
@@ -737,9 +884,12 @@ class PixelBufferAnalyzer {
         return blockers
     }
 
-    private fun computeChamferDistance(fgMask: BooleanArray, w: Int, h: Int): IntArray {
+    private fun computeChamferDistanceInPlace(fgMask: BooleanArray, dist: IntArray, w: Int, h: Int) {
+        val total = w * h
         val inf = 100000
-        val dist = IntArray(w * h) { i -> if (fgMask[i]) inf else 0 }
+        for (i in 0 until total) {
+            dist[i] = if (fgMask[i]) inf else 0
+        }
 
         for (y in 0 until h) {
             val row = y * w
@@ -774,27 +924,28 @@ class PixelBufferAnalyzer {
                 dist[idx] = d
             }
         }
-
-        return dist
     }
 
     private fun extractConnectedComponents(
         pixels: IntArray,
         fgMask: BooleanArray,
         labels: IntArray,
+        queue: IntArray,
+        collector: IntArray,
         w: Int,
-        h: Int
+        h: Int,
+        totalPixels: Int
     ): List<RawComponent> {
-        val queue = IntArray(w * h)
         val components = ArrayList<RawComponent>(160)
         var nextLabel = 1
 
-        for (start in fgMask.indices) {
+        for (start in 0 until totalPixels) {
             if (!fgMask[start] || labels[start] != 0) continue
 
             val label = nextLabel++
             var qHead = 0
             var qTail = 0
+            var collectedCount = 0
             queue[qTail++] = start
             labels[start] = label
 
@@ -805,11 +956,10 @@ class PixelBufferAnalyzer {
             var sumR = 0L
             var sumG = 0L
             var sumB = 0L
-            val collected = ArrayList<Int>(128)
 
             while (qHead < qTail) {
                 val curr = queue[qHead++]
-                collected.add(curr)
+                collector[collectedCount++] = curr
                 val cx = curr % w
                 val cy = curr / w
                 if (cx < minX) minX = cx
@@ -838,36 +988,36 @@ class PixelBufferAnalyzer {
                 }
             }
 
-            val count = collected.size.coerceAtLeast(1)
+            val safeCount = collectedCount.coerceAtLeast(1)
             components.add(
                 RawComponent(
                     id = label,
-                    pixels = collected.toIntArray(),
+                    pixels = collector.copyOf(collectedCount),
                     minX = minX,
                     maxX = maxX,
                     minY = minY,
                     maxY = maxY,
-                    avgR = (sumR / count).toInt(),
-                    avgG = (sumG / count).toInt(),
-                    avgB = (sumB / count).toInt()
+                    avgR = (sumR / safeCount).toInt(),
+                    avgG = (sumG / safeCount).toInt(),
+                    avgB = (sumB / safeCount).toInt()
                 )
             )
         }
         return components
     }
 
-    private fun estimateBackgroundColor(pixels: IntArray): Int {
+    private fun estimateBackgroundColor(pixels: IntArray, totalPixels: Int): Int {
         val bins = IntArray(4096)
         val sumR = LongArray(4096)
         val sumG = LongArray(4096)
         val sumB = LongArray(4096)
 
-        val stride = max(1, pixels.size / 16000)
+        val stride = max(1, totalPixels / 12000)
         var bestBin = 0
         var bestCount = 0
 
         var i = 0
-        while (i < pixels.size) {
+        while (i < totalPixels) {
             val c = pixels[i]
             val r = (c shr 16) and 0xFF
             val g = (c shr 8) and 0xFF

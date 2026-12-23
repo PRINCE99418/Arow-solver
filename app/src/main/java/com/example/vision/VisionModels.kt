@@ -30,7 +30,9 @@ data class DetectedArrowVisual(
     val confidence: Float,
     val pixelCount: Int = 0,
     /** Fast sampled interior core pixels (encoded as wy * maskWidth + wx) for sub-millisecond zero-flicker tap tracking. */
-    val sampledCoreMaskIndices: IntArray = IntArray(0)
+    val sampledCoreMaskIndices: IntArray = IntArray(0),
+    /** Full compact list of mask pixel indices (wy * maskWidth + wx) belonging to this arrow for <2ms sparse overlay rendering. */
+    val maskPixelIndices: IntArray = IntArray(0)
 )
 
 /**

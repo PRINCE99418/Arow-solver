@@ -160,19 +160,12 @@ class ArrowSolver {
         // finds a full solution in O(N^2) whenever the dependency graph is acyclic, and DFS
         // verifies any remaining subgraph safely with a step cap so large boards never hang.
         val initialRemaining = BitSet(n).apply { set(0, n) }
+        val inDegree = IntArray(n) { blockers[it].size }
         val deadStates = HashSet<BitSet>()
         val path = ArrayList<Int>(n)
         var bestPartialPath = emptyList<Int>()
         var dfsSteps = 0
         val maxDfsSteps = 4000
-
-        fun remainingBlockerCount(arrowIdx: Int, remaining: BitSet): Int {
-            var count = 0
-            for (b in blockers[arrowIdx]) {
-                if (remaining.get(b)) count++
-            }
-            return count
-        }
 
         fun dfs(remaining: BitSet, remainingCount: Int): Boolean {
             if (remainingCount == 0) return true
@@ -185,14 +178,9 @@ class ArrowSolver {
             val candidates = ArrayList<Int>()
             var idx = remaining.nextSetBit(0)
             while (idx >= 0) {
-                var isFree = true
-                for (b in blockers[idx]) {
-                    if (remaining.get(b)) {
-                        isFree = false
-                        break
-                    }
+                if (inDegree[idx] == 0) {
+                    candidates.add(idx)
                 }
-                if (isFree) candidates.add(idx)
                 idx = remaining.nextSetBit(idx + 1)
             }
 
@@ -201,35 +189,43 @@ class ArrowSolver {
                 return false
             }
 
-            candidates.sortWith(
-                compareByDescending<Int> { cand ->
-                    var newlyUnblocked = 0
-                    for (dep in dependents[cand]) {
-                        if (remaining.get(dep) && remainingBlockerCount(dep, remaining) == 1) {
-                            newlyUnblocked++
+            if (candidates.size > 1) {
+                candidates.sortWith(
+                    compareByDescending<Int> { cand ->
+                        var newlyUnblocked = 0
+                        for (dep in dependents[cand]) {
+                            if (remaining.get(dep) && inDegree[dep] == 1) {
+                                newlyUnblocked++
+                            }
                         }
+                        newlyUnblocked
+                    }.thenByDescending { cand ->
+                        var activeDeps = 0
+                        for (dep in dependents[cand]) {
+                            if (remaining.get(dep)) activeDeps++
+                        }
+                        activeDeps
+                    }.thenByDescending { cand ->
+                        weightById[arrowIds[cand]] ?: 1
+                    }.thenBy { cand ->
+                        arrowIds[cand]
                     }
-                    newlyUnblocked
-                }.thenByDescending { cand ->
-                    var activeDeps = 0
-                    for (dep in dependents[cand]) {
-                        if (remaining.get(dep)) activeDeps++
-                    }
-                    activeDeps
-                }.thenByDescending { cand ->
-                    weightById[arrowIds[cand]] ?: 1
-                }.thenBy { cand ->
-                    arrowIds[cand]
-                }
-            )
+                )
+            }
 
             for (cand in candidates) {
                 remaining.clear(cand)
+                for (dep in dependents[cand]) {
+                    inDegree[dep]--
+                }
                 path.add(arrowIds[cand])
                 if (dfs(remaining, remainingCount - 1)) {
                     return true
                 }
                 path.removeAt(path.lastIndex)
+                for (dep in dependents[cand]) {
+                    inDegree[dep]++
+                }
                 remaining.set(cand)
                 if (dfsSteps > maxDfsSteps) break
             }

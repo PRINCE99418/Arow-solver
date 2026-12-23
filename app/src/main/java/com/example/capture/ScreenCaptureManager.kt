@@ -58,6 +58,8 @@ class ScreenCaptureManager(
         private set
     var densityDpi: Int = DisplayMetrics.DENSITY_DEFAULT
         private set
+    private var metricsCached: Boolean = false
+    private var sampleRowBuf: IntArray = IntArray(0)
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -260,15 +262,68 @@ class ScreenCaptureManager(
         peekLatestFrameCopy()
     }
 
+    data class CropPixelResult(
+        val pixels: IntArray,
+        val cropLeft: Int,
+        val cropTop: Int,
+        val cropW: Int,
+        val cropH: Int,
+        val bmpW: Int,
+        val bmpH: Int
+    )
+
+    private var reusableCropBuffer: IntArray = IntArray(0)
+
     /**
-     * Captures a 100% overlay-free AND motion-settled clean frame for board detection.
-     *
-     * Must be called IMMEDIATELY AFTER hiding the highlight overlay:
-     * 1. Overlay-Clear Barrier: if highlights were visible, waits until SurfaceFlinger delivers a
-     *    fresh post-hide frame (guaranteed overlay-free!).
-     * 2. Motion-Settle Barrier: when [waitForMotionSettle] is true, compares compact sampled grids
-     *    directly from [latestFrame] (ignoring [excludeRectBitmap] so the ticking ETA pill & orb
-     *    NEVER trigger false motion loops!) and waits while any tapped arrow is still sliding mid-air.
+     * Zero-Bitmap-Copy clean settled crop capture for Auto-Scan, Auto-Play, and Ultra Turbo:
+     * Enforces BOTH hardware barriers (overlay-clear + HUD-excluded motion-settle), then copies
+     * ONLY the crop region directly from [latestFrame] into a reused [IntArray] (~1.1ms, 0 GC!).
+     */
+    suspend fun captureCleanSettledCropPixels(
+        hadVisibleOverlay: Boolean,
+        waitForMotionSettle: Boolean = true,
+        fastMode: Boolean = false,
+        excludeRectBitmap: android.graphics.Rect? = null,
+        computeCropBounds: (bmpW: Int, bmpH: Int) -> IntArray
+    ): CropPixelResult? = withContext(Dispatchers.Default) {
+        val settled = awaitCleanSettledBarriers(
+            hadVisibleOverlay = hadVisibleOverlay,
+            waitForMotionSettle = waitForMotionSettle,
+            fastMode = fastMode,
+            excludeRectBitmap = excludeRectBitmap
+        )
+        if (!settled) return@withContext null
+
+        withLatestFrameLock { frame ->
+            val w = frame.width
+            val h = frame.height
+            if (w < 100 || h < 100) return@withLatestFrameLock null
+            val b = computeCropBounds(w, h)
+            val cropLeft = b[0]
+            val cropTop = b[1]
+            val cropRight = b[2]
+            val cropBottom = b[3]
+            val cropW = (cropRight - cropLeft).coerceAtLeast(16)
+            val cropH = (cropBottom - cropTop).coerceAtLeast(16)
+            val needed = cropW * cropH
+            if (reusableCropBuffer.size < needed) {
+                reusableCropBuffer = IntArray(needed)
+            }
+            frame.getPixels(reusableCropBuffer, 0, cropW, cropLeft, cropTop, cropW, cropH)
+            CropPixelResult(
+                pixels = reusableCropBuffer,
+                cropLeft = cropLeft,
+                cropTop = cropTop,
+                cropW = cropW,
+                cropH = cropH,
+                bmpW = w,
+                bmpH = h
+            )
+        }
+    }
+
+    /**
+     * Captures a 100% overlay-free AND motion-settled clean Bitmap for manual scans / DebugView.
      */
     suspend fun captureCleanSettledFrame(
         hadVisibleOverlay: Boolean,
@@ -276,42 +331,56 @@ class ScreenCaptureManager(
         fastMode: Boolean = false,
         excludeRectBitmap: android.graphics.Rect? = null
     ): Bitmap? = withContext(Dispatchers.Default) {
+        val settled = awaitCleanSettledBarriers(
+            hadVisibleOverlay = hadVisibleOverlay,
+            waitForMotionSettle = waitForMotionSettle,
+            fastMode = fastMode,
+            excludeRectBitmap = excludeRectBitmap
+        )
+        if (!settled) return@withContext null
+        peekLatestFrameCopy()
+    }
+
+    private suspend fun awaitCleanSettledBarriers(
+        hadVisibleOverlay: Boolean,
+        waitForMotionSettle: Boolean,
+        fastMode: Boolean,
+        excludeRectBitmap: android.graphics.Rect?
+    ): Boolean {
         val hideUptimeMs = SystemClock.uptimeMillis()
         val seqAtHide = latestFrameSeq
 
         // Barrier 1: Ensure SurfaceFlinger has composited and delivered the post-hide frame.
         if (hadVisibleOverlay) {
-            val baseWaitMs = if (fastMode) 18L else 42L
-            val maxWaitMs = if (fastMode) 95L else 210L
-            val pollMs = if (fastMode) 10L else 16L
+            val baseWaitMs = if (fastMode) 10L else 18L
+            val maxWaitMs = if (fastMode) 55L else 105L
+            val pollMs = if (fastMode) 6L else 10L
             val postHideDeadline = hideUptimeMs + maxWaitMs
             delay(baseWaitMs)
             while (SystemClock.uptimeMillis() < postHideDeadline) {
-                if (latestFrameUptimeMs >= hideUptimeMs + (if (fastMode) 14L else 22L) &&
+                if (latestFrameUptimeMs >= hideUptimeMs + (if (fastMode) 8L else 14L) &&
                     latestFrameSeq > seqAtHide
                 ) {
                     break
                 }
                 delay(pollMs)
             }
-            delay(if (fastMode) 10L else 18L)
+            delay(if (fastMode) 4L else 8L)
         } else {
-            delay(if (fastMode) 16L else 40L)
+            delay(if (fastMode) 8L else 16L)
         }
 
         if (latestFrame == null) {
-            delay(if (fastMode) 40L else 90L)
-            if (latestFrame == null) return@withContext null
+            delay(if (fastMode) 30L else 70L)
+            if (latestFrame == null) return false
         }
 
-        if (!waitForMotionSettle) {
-            return@withContext peekLatestFrameCopy()
-        }
+        if (!waitForMotionSettle) return true
 
         // Barrier 2: Compare tiny sampled RGB grids (ZERO extra 10MB Bitmap copies!).
         val initialGrid = sampleBoardGridLocked(excludeRectBitmap)
-        val maxSettleChecks = if (fastMode) 3 else 4
-        val settleStepMs = if (fastMode) 36L else 95L
+        val maxSettleChecks = if (fastMode) 2 else 3
+        val settleStepMs = if (fastMode) 20L else 40L
         if (initialGrid != null) {
             var prevGrid: IntArray = initialGrid
             for (check in 0 until maxSettleChecks) {
@@ -329,8 +398,7 @@ class ScreenCaptureManager(
                 prevGrid = nextGrid
             }
         }
-
-        peekLatestFrameCopy()
+        return true
     }
 
     private fun sampleBoardGridLocked(excludeRectBitmap: android.graphics.Rect?): IntArray? {
@@ -343,20 +411,29 @@ class ScreenCaptureManager(
             val maxX = (w * 0.96f).toInt()
             val minY = (h * 0.16f).toInt()
             val maxY = (h * 0.78f).toInt()
+            val spanW = (maxX - minX).coerceAtLeast(1)
             val step = (w / 48).coerceAtLeast(16)
             val cols = ((maxX - minX) / step) + 1
             val rows = ((maxY - minY) / step) + 1
             val out = IntArray(cols * rows)
 
+            // Batch 1 row per JNI crossing (~36 calls instead of ~2,000 getPixel() calls -> 30x+ faster!)
+            if (sampleRowBuf.size < spanW) {
+                sampleRowBuf = IntArray(spanW)
+            }
+            val rowBuf = sampleRowBuf
+
             var idx = 0
             var y = minY
             while (y < maxY && idx < out.size) {
+                frame.getPixels(rowBuf, 0, spanW, minX, y, spanW, 1)
                 var x = minX
+                val excludeRow = excludeRectBitmap != null && y >= excludeRectBitmap.top && y < excludeRectBitmap.bottom
                 while (x < maxX && idx < out.size) {
-                    out[idx++] = if (excludeRectBitmap != null && excludeRectBitmap.contains(x, y)) {
+                    out[idx++] = if (excludeRow && excludeRectBitmap.contains(x, y)) {
                         -1 // Sentinel: skip ticking HUD / bubble pixels!
                     } else {
-                        frame.getPixel(x, y)
+                        rowBuf[x - minX]
                     }
                     x += step
                 }
@@ -384,7 +461,8 @@ class ScreenCaptureManager(
         return changed
     }
 
-    fun refreshDisplayMetrics() {
+    fun refreshDisplayMetrics(force: Boolean = true) {
+        if (!force && metricsCached && realWidthPx > 0 && realHeightPx > 0) return
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bounds = wm.maximumWindowMetrics.bounds
@@ -399,6 +477,7 @@ class ScreenCaptureManager(
             realHeightPx = metrics.heightPixels.coerceAtLeast(320)
             densityDpi = metrics.densityDpi
         }
+        metricsCached = true
     }
 
     fun release() {

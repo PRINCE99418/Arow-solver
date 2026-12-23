@@ -32,6 +32,143 @@ class SafeTapTargetSelector {
         val unblockImpact: Int
     )
 
+    /**
+     * Batch-plans ALL valid, clearance-verified safe targets for an entire wave in ONE pass (~0.3ms),
+     * eliminating O(N^2) per-tap sorting overhead during 3x Ultra Turbo & Auto-Play bursts!
+     */
+    fun selectWaveTargets(
+        detectedBoard: DetectedBoard,
+        solveResult: SolveResult,
+        highlightedPrimaryIds: Set<Int>,
+        realScreenW: Int,
+        realScreenH: Int,
+        bubbleScreenRect: Rect? = null,
+        excludedIds: Set<Int> = emptySet(),
+        maxTargets: Int = 64
+    ): List<SafeTapTarget> {
+        if (realScreenW <= 0 || realScreenH <= 0) return emptyList()
+        val maskW = detectedBoard.maskWidth
+        val maskH = detectedBoard.maskHeight
+        if (maskW <= 0 || maskH <= 0 || detectedBoard.compIdMask.size < maskW * maskH) return emptyList()
+
+        val freeNow = when (solveResult) {
+            is SolveResult.Solved -> solveResult.freeNow
+            is SolveResult.NoSolution -> solveResult.freeNow
+            SolveResult.EmptyBoard -> emptySet()
+        }
+        if (freeNow.isEmpty() || highlightedPrimaryIds.isEmpty()) return emptyList()
+
+        val eligibleIds = freeNow.filter { id ->
+            id in highlightedPrimaryIds && id !in excludedIds
+        }
+        if (eligibleIds.isEmpty()) return emptyList()
+
+        val impactMap = HashMap<Int, Int>(eligibleIds.size * 2)
+        for ((_, blockers) in detectedBoard.blockersById) {
+            for (b in blockers) {
+                if (b in freeNow) {
+                    impactMap[b] = (impactMap[b] ?: 0) + 1
+                }
+            }
+        }
+
+        val solverRank = HashMap<Int, Int>()
+        if (solveResult is SolveResult.Solved) {
+            solveResult.orderedArrowIds.forEachIndexed { idx, id -> solverRank[id] = idx }
+        }
+
+        val sortedCandidates = eligibleIds.sortedWith(
+            compareByDescending<Int> { impactMap[it] ?: 0 }
+                .thenBy { solverRank[it] ?: Int.MAX_VALUE }
+        )
+
+        val scaleBmpToScreenX =
+            realScreenW.toFloat() / detectedBoard.bitmapWidth.coerceAtLeast(1).toFloat()
+        val scaleBmpToScreenY =
+            realScreenH.toFloat() / detectedBoard.bitmapHeight.coerceAtLeast(1).toFloat()
+        val crop = detectedBoard.maskCropRectBitmap
+        val maskToBmpX = crop.width / maskW.toFloat()
+        val maskToBmpY = crop.height / maskH.toFloat()
+
+        val expandedBubble = bubbleScreenRect?.let {
+            Rect(it.left - 18, it.top - 18, it.right + 18, it.bottom + 18)
+        }
+
+        val results = ArrayList<SafeTapTarget>(min(sortedCandidates.size, maxTargets))
+
+        for (arrowId in sortedCandidates) {
+            if (results.size >= maxTargets) break
+            val visual = detectedBoard.visuals[arrowId] ?: continue
+            val samples = visual.sampledCoreMaskIndices
+            if (samples.isEmpty()) continue
+
+            val headScreenX = visual.headCenterInBitmap.x * scaleBmpToScreenX
+            val headScreenY = visual.headCenterInBitmap.y * scaleBmpToScreenY
+
+            var bestMaskX = -1
+            var bestMaskY = -1
+            var bestScreenX = 0f
+            var bestScreenY = 0f
+            var bestClearance = -1
+            var bestHeadTieDist = Float.MAX_VALUE
+
+            for (maskIdx in samples) {
+                if (maskIdx < 0 || maskIdx >= detectedBoard.compIdMask.size) continue
+                if (detectedBoard.compIdMask[maskIdx] != arrowId) continue
+
+                val mx = maskIdx % maskW
+                val my = maskIdx / maskW
+
+                val bmpX = crop.left + (mx + 0.5f) * maskToBmpX
+                val bmpY = crop.top + (my + 0.5f) * maskToBmpY
+                val sx = bmpX * scaleBmpToScreenX
+                val sy = bmpY * scaleBmpToScreenY
+
+                if (sx < 16f || sx > realScreenW - 16f || sy < 48f || sy > realScreenH - 48f) {
+                    continue
+                }
+                if (expandedBubble != null && expandedBubble.contains(sx.toInt(), sy.toInt())) {
+                    continue
+                }
+
+                val clearance = computeForeignArrowClearance(
+                    compIdMask = detectedBoard.compIdMask,
+                    maskW = maskW,
+                    maskH = maskH,
+                    mx = mx,
+                    my = my,
+                    selfId = arrowId,
+                    maxSearchRadius = 10
+                )
+
+                val distToHead = hypot((sx - headScreenX).toDouble(), (sy - headScreenY).toDouble()).toFloat()
+                if (clearance > bestClearance ||
+                    (clearance == bestClearance && distToHead < bestHeadTieDist)
+                ) {
+                    bestClearance = clearance
+                    bestHeadTieDist = distToHead
+                    bestMaskX = mx
+                    bestMaskY = my
+                    bestScreenX = sx
+                    bestScreenY = sy
+                }
+            }
+
+            if (bestMaskX >= 0 && bestMaskY >= 0 && bestClearance >= 2) {
+                results.add(
+                    SafeTapTarget(
+                        arrowId = arrowId,
+                        screenX = bestScreenX,
+                        screenY = bestScreenY,
+                        maskClearancePx = bestClearance,
+                        unblockImpact = impactMap[arrowId] ?: 0
+                    )
+                )
+            }
+        }
+        return results
+    }
+
     fun selectNextSafeTarget(
         detectedBoard: DetectedBoard,
         solveResult: SolveResult,

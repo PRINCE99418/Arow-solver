@@ -64,8 +64,8 @@ class SettingsRepository(private val context: Context) {
             highlightColor = color,
             customHighlightColorArgb = customArgb,
             glowIntensity = (prefs[Keys.GLOW_INTENSITY] ?: 0.85f).coerceIn(0.2f, 1.0f),
-            scanIntervalMs = (prefs[Keys.SCAN_INTERVAL_MS] ?: 300L).coerceIn(250L, 1500L),
-            autoTapDelayMs = (prefs[Keys.AUTO_TAP_DELAY_MS] ?: 280L).coerceIn(220L, 800L),
+            scanIntervalMs = (prefs[Keys.SCAN_INTERVAL_MS] ?: 100L).coerceIn(80L, 1000L),
+            autoTapDelayMs = (prefs[Keys.AUTO_TAP_DELAY_MS] ?: 90L).coerceIn(60L, 600L),
             showStepNumbers = prefs[Keys.SHOW_STEP_NUMBERS] ?: true,
             showBlockedOutlines = prefs[Keys.SHOW_BLOCKED_OUTLINES] ?: false,
             showExitPaths = prefs[Keys.SHOW_EXIT_PATHS] ?: false,
@@ -198,11 +198,11 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setScanIntervalMs(intervalMs: Long) {
-        context.arrowGuideDataStore.edit { it[Keys.SCAN_INTERVAL_MS] = intervalMs.coerceIn(250L, 1500L) }
+        context.arrowGuideDataStore.edit { it[Keys.SCAN_INTERVAL_MS] = intervalMs.coerceIn(80L, 1000L) }
     }
 
     suspend fun setAutoTapDelayMs(delayMs: Long) {
-        context.arrowGuideDataStore.edit { it[Keys.AUTO_TAP_DELAY_MS] = delayMs.coerceIn(220L, 800L) }
+        context.arrowGuideDataStore.edit { it[Keys.AUTO_TAP_DELAY_MS] = delayMs.coerceIn(60L, 600L) }
     }
 
     suspend fun setShowStepNumbers(show: Boolean) {

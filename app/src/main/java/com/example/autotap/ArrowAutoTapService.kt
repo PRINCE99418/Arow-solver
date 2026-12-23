@@ -87,7 +87,7 @@ class ArrowAutoTapService : AccessibilityService() {
             if (screenX < 2f || screenY < 2f) return false
             if (!tapInFlight.compareAndSet(false, true)) return false
 
-            val safeDuration = durationMs.coerceIn(10L, 45L)
+            val safeDuration = durationMs.coerceIn(8L, 45L)
 
             return try {
                 withContext(Dispatchers.Main.immediate) {
