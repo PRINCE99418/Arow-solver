@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.arrowguide.kxvqrm"
     minSdk = 26
     targetSdk = 36
-    versionCode = 14
-    versionName = "4.1"
+    versionCode = 15
+    versionName = "4.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

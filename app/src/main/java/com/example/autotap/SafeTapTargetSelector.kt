@@ -3,24 +3,21 @@ package com.example.autotap
 import android.graphics.Rect
 import com.example.solver.SolveResult
 import com.example.vision.DetectedBoard
-import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
 
 /**
- * Pure, zero-false-tap target selector for Safe Auto-Tap mode.
+ * Pure, zero-false-tap micro-touch target selector for Ultra Turbo & Safe Auto-Tap.
  *
  * Safety invariants guaranteed before returning ANY tap coordinate:
  * 1. Candidate arrow MUST be confirmed FREE (`id in freeNow`) with ZERO blockers on its exit path.
  * 2. Candidate arrow MUST be actively highlighted as safe (`id in highlightedPrimaryIds`).
- * 3. Tap coordinate MUST land on an actual interior core pixel of THIS EXACT arrow in `compIdMask`,
- *    NEVER on a bounding-box center (which can accidentally click a neighboring arrow tucked inside
- *    an L-shaped or U-shaped bend!).
- * 4. Picks the pixel with MAXIMUM distance/clearance away from every other arrow in `compIdMask`
- *    to eliminate accidental mis-taps on adjacent strokes.
- * 5. Strictly avoids tapping inside the floating bubble/menu rect (with safety margin) or outside
- *    safe screen edges.
- * 6. Prioritizes the safe arrow that UNBLOCKS the most other arrows first so levels clear rapidly.
+ * 3. Tap coordinate MUST land on an actual interior core pixel of THIS EXACT arrow in `compIdMask`
+ *    (maximizing distance to empty background `0` AND distance to every foreign arrow),
+ *    NEVER on an outer edge, AA fringe, bounding-box center, or surrounding glow/bloom halo!
+ * 4. Strictly avoids tapping inside the floating glass bubble/menu rect (with 24px safety margin)
+ *    or outside safe screen edges.
+ * 5. Prioritizes the safe arrow that UNBLOCKS the most other arrows first so levels clear rapidly.
  */
 class SafeTapTargetSelector {
 
@@ -33,8 +30,7 @@ class SafeTapTargetSelector {
     )
 
     /**
-     * Batch-plans ALL valid, clearance-verified safe targets for an entire wave in ONE pass (~0.3ms),
-     * eliminating O(N^2) per-tap sorting overhead during 3x Ultra Turbo & Auto-Play bursts!
+     * Batch-plans ALL valid, core-centered micro-touch targets for an entire wave in ONE pass (~0.4ms).
      */
     fun selectWaveTargets(
         detectedBoard: DetectedBoard,
@@ -91,7 +87,7 @@ class SafeTapTargetSelector {
         val maskToBmpY = crop.height / maskH.toFloat()
 
         val expandedBubble = bubbleScreenRect?.let {
-            Rect(it.left - 18, it.top - 18, it.right + 18, it.bottom + 18)
+            Rect(it.left - 24, it.top - 24, it.right + 24, it.bottom + 24)
         }
 
         val highClearance = ArrayList<SafeTapTarget>(min(sortedCandidates.size, maxTargets))
@@ -99,78 +95,29 @@ class SafeTapTargetSelector {
 
         for (arrowId in sortedCandidates) {
             if (highClearance.size >= maxTargets) break
-            val visual = detectedBoard.visuals[arrowId] ?: continue
-            val samples = visual.sampledCoreMaskIndices
-            if (samples.isEmpty()) continue
+            val target = pickDeadCenterCoreTarget(
+                detectedBoard = detectedBoard,
+                arrowId = arrowId,
+                maskW = maskW,
+                maskH = maskH,
+                cropLeft = crop.left,
+                cropTop = crop.top,
+                maskToBmpX = maskToBmpX,
+                maskToBmpY = maskToBmpY,
+                scaleBmpToScreenX = scaleBmpToScreenX,
+                scaleBmpToScreenY = scaleBmpToScreenY,
+                realScreenW = realScreenW,
+                realScreenH = realScreenH,
+                expandedBubble = expandedBubble,
+                unblockImpact = impactMap[arrowId] ?: 0
+            ) ?: continue
 
-            val headScreenX = visual.headCenterInBitmap.x * scaleBmpToScreenX
-            val headScreenY = visual.headCenterInBitmap.y * scaleBmpToScreenY
-
-            var bestMaskX = -1
-            var bestMaskY = -1
-            var bestScreenX = 0f
-            var bestScreenY = 0f
-            var bestClearance = -1
-            var bestHeadTieDist = Float.MAX_VALUE
-
-            for (maskIdx in samples) {
-                if (maskIdx < 0 || maskIdx >= detectedBoard.compIdMask.size) continue
-                if (detectedBoard.compIdMask[maskIdx] != arrowId) continue
-
-                val my = maskIdx / maskW
-                val mx = maskIdx - my * maskW
-
-                val bmpX = crop.left + (mx + 0.5f) * maskToBmpX
-                val bmpY = crop.top + (my + 0.5f) * maskToBmpY
-                val sx = bmpX * scaleBmpToScreenX
-                val sy = bmpY * scaleBmpToScreenY
-
-                if (sx < 16f || sx > realScreenW - 16f || sy < 48f || sy > realScreenH - 48f) {
-                    continue
-                }
-                if (expandedBubble != null && expandedBubble.contains(sx.toInt(), sy.toInt())) {
-                    continue
-                }
-
-                val clearance = computeForeignArrowClearance(
-                    compIdMask = detectedBoard.compIdMask,
-                    maskW = maskW,
-                    maskH = maskH,
-                    mx = mx,
-                    my = my,
-                    selfId = arrowId,
-                    maxSearchRadius = 10
-                )
-
-                val distToHead = hypot((sx - headScreenX).toDouble(), (sy - headScreenY).toDouble()).toFloat()
-                if (clearance > bestClearance ||
-                    (clearance == bestClearance && distToHead < bestHeadTieDist)
-                ) {
-                    bestClearance = clearance
-                    bestHeadTieDist = distToHead
-                    bestMaskX = mx
-                    bestMaskY = my
-                    bestScreenX = sx
-                    bestScreenY = sy
-                }
-            }
-
-            if (bestMaskX >= 0 && bestMaskY >= 0 && bestClearance >= 2) {
-                val target = SafeTapTarget(
-                    arrowId = arrowId,
-                    screenX = bestScreenX,
-                    screenY = bestScreenY,
-                    maskClearancePx = bestClearance,
-                    unblockImpact = impactMap[arrowId] ?: 0
-                )
-                if (bestClearance >= 3) {
-                    highClearance.add(target)
-                } else {
-                    tightFallback.add(target)
-                }
+            if (target.maskClearancePx >= 3) {
+                highClearance.add(target)
+            } else if (target.maskClearancePx >= 2) {
+                tightFallback.add(target)
             }
         }
-        // Only fall back to tight (2px) targets when NO well-isolated (>=3px) safe arrow exists in this wave!
         return if (highClearance.isNotEmpty()) highClearance else tightFallback
     }
 
@@ -195,25 +142,20 @@ class SafeTapTargetSelector {
         }
         if (freeNow.isEmpty() || highlightedPrimaryIds.isEmpty()) return null
 
-        // Strict intersection: ONLY arrows that are BOTH solver-confirmed safe AND visibly highlighted!
         val eligibleIds = freeNow.filter { id ->
             id in highlightedPrimaryIds && id !in excludedIds
         }
         if (eligibleIds.isEmpty()) return null
 
-        // Compute how many remaining arrows each safe arrow unblocks.
         val impactMap = HashMap<Int, Int>(eligibleIds.size * 2)
         for (id in eligibleIds) {
             var impact = 0
             for ((otherId, blockers) in detectedBoard.blockersById) {
-                if (otherId != id && id in blockers) {
-                    impact++
-                }
+                if (otherId != id && id in blockers) impact++
             }
             impactMap[id] = impact
         }
 
-        // Order by solver sequence as tie-breaker after unblock impact.
         val solverRank = HashMap<Int, Int>()
         if (solveResult is SolveResult.Solved) {
             solveResult.orderedArrowIds.forEachIndexed { idx, id -> solverRank[id] = idx }
@@ -232,92 +174,186 @@ class SafeTapTargetSelector {
         val maskToBmpX = crop.width / maskW.toFloat()
         val maskToBmpY = crop.height / maskH.toFloat()
 
-        // Expand bubble exclusion zone by 18px safety padding so we never tap our own HUD!
         val expandedBubble = bubbleScreenRect?.let {
-            Rect(it.left - 18, it.top - 18, it.right + 18, it.bottom + 18)
+            Rect(it.left - 24, it.top - 24, it.right + 24, it.bottom + 24)
         }
 
         var fallbackBest: SafeTapTarget? = null
-
         for (arrowId in sortedCandidates) {
-            val visual = detectedBoard.visuals[arrowId] ?: continue
-            val samples = visual.sampledCoreMaskIndices
-            if (samples.isEmpty()) continue
+            val target = pickDeadCenterCoreTarget(
+                detectedBoard = detectedBoard,
+                arrowId = arrowId,
+                maskW = maskW,
+                maskH = maskH,
+                cropLeft = crop.left,
+                cropTop = crop.top,
+                maskToBmpX = maskToBmpX,
+                maskToBmpY = maskToBmpY,
+                scaleBmpToScreenX = scaleBmpToScreenX,
+                scaleBmpToScreenY = scaleBmpToScreenY,
+                realScreenW = realScreenW,
+                realScreenH = realScreenH,
+                expandedBubble = expandedBubble,
+                unblockImpact = impactMap[arrowId] ?: 0
+            ) ?: continue
 
-            val headScreenX = visual.headCenterInBitmap.x * scaleBmpToScreenX
-            val headScreenY = visual.headCenterInBitmap.y * scaleBmpToScreenY
+            if (target.maskClearancePx >= 3) {
+                return target
+            }
+            if (fallbackBest == null || target.maskClearancePx > fallbackBest.maskClearancePx) {
+                fallbackBest = target
+            }
+        }
+        return fallbackBest?.takeIf { it.maskClearancePx >= 2 }
+    }
 
-            var bestMaskX = -1
-            var bestMaskY = -1
-            var bestScreenX = 0f
-            var bestScreenY = 0f
-            var bestClearance = -1
-            var bestHeadTieDist = Float.MAX_VALUE
+    /**
+     * Selects the exact micro-touch point on the **thickest dead-center core pixel** of [arrowId]:
+     * 1. Rejects any pixel not strictly belonging to `arrowId` in `compIdMask`.
+     * 2. Measures `selfInteriorDepth` (distance to empty background `0` or another arrow) so we
+     *    NEVER click the arrow rim, AA fringe, or surrounding neon glow!
+     * 3. Measures `foreignClearance` (distance to any different arrow) to guarantee zero neighbor mis-clicks.
+     * 4. Ranks by `(selfInteriorDepth, foreignClearance, -distToHead)` — hitting the solid spine/head center!
+     */
+    private fun pickDeadCenterCoreTarget(
+        detectedBoard: DetectedBoard,
+        arrowId: Int,
+        maskW: Int,
+        maskH: Int,
+        cropLeft: Float,
+        cropTop: Float,
+        maskToBmpX: Float,
+        maskToBmpY: Float,
+        scaleBmpToScreenX: Float,
+        scaleBmpToScreenY: Float,
+        realScreenW: Int,
+        realScreenH: Int,
+        expandedBubble: Rect?,
+        unblockImpact: Int
+    ): SafeTapTarget? {
+        val visual = detectedBoard.visuals[arrowId] ?: return null
+        val samples = visual.sampledCoreMaskIndices
+        if (samples.isEmpty()) return null
 
-            for (maskIdx in samples) {
-                if (maskIdx < 0 || maskIdx >= detectedBoard.compIdMask.size) continue
-                // Hard guarantee: the exact pixel MUST belong to THIS arrow in compIdMask!
-                if (detectedBoard.compIdMask[maskIdx] != arrowId) continue
+        val compIdMask = detectedBoard.compIdMask
+        val headScreenX = visual.headCenterInBitmap.x * scaleBmpToScreenX
+        val headScreenY = visual.headCenterInBitmap.y * scaleBmpToScreenY
 
-                val mx = maskIdx % maskW
-                val my = maskIdx / maskW
+        var bestScreenX = 0f
+        var bestScreenY = 0f
+        var bestSelfDepth = -1
+        var bestForeignClearance = -1
+        var bestHeadTieDist = Float.MAX_VALUE
+        var foundAny = false
 
-                val bmpX = crop.left + (mx + 0.5f) * maskToBmpX
-                val bmpY = crop.top + (my + 0.5f) * maskToBmpY
-                val sx = bmpX * scaleBmpToScreenX
-                val sy = bmpY * scaleBmpToScreenY
+        for (maskIdx in samples) {
+            if (maskIdx < 0 || maskIdx >= compIdMask.size) continue
+            if (compIdMask[maskIdx] != arrowId) continue
 
-                // Keep strictly inside safe screen bounds (avoid system gesture edges & status bar)
-                if (sx < 16f || sx > realScreenW - 16f || sy < 48f || sy > realScreenH - 48f) {
-                    continue
-                }
-                if (expandedBubble != null && expandedBubble.contains(sx.toInt(), sy.toInt())) {
-                    continue
-                }
+            val my = maskIdx / maskW
+            val mx = maskIdx - my * maskW
 
-                val clearance = computeForeignArrowClearance(
-                    compIdMask = detectedBoard.compIdMask,
-                    maskW = maskW,
-                    maskH = maskH,
-                    mx = mx,
-                    my = my,
-                    selfId = arrowId,
-                    maxSearchRadius = 10
-                )
+            val bmpX = cropLeft + (mx + 0.5f) * maskToBmpX
+            val bmpY = cropTop + (my + 0.5f) * maskToBmpY
+            val sx = bmpX * scaleBmpToScreenX
+            val sy = bmpY * scaleBmpToScreenY
 
-                val distToHead = hypot((sx - headScreenX).toDouble(), (sy - headScreenY).toDouble()).toFloat()
-                if (clearance > bestClearance ||
-                    (clearance == bestClearance && distToHead < bestHeadTieDist)
-                ) {
-                    bestClearance = clearance
-                    bestHeadTieDist = distToHead
-                    bestMaskX = mx
-                    bestMaskY = my
-                    bestScreenX = sx
-                    bestScreenY = sy
-                }
+            if (sx < 16f || sx > realScreenW - 16f || sy < 48f || sy > realScreenH - 48f) {
+                continue
+            }
+            if (expandedBubble != null && expandedBubble.contains(sx.toInt(), sy.toInt())) {
+                continue
             }
 
-            if (bestMaskX >= 0 && bestMaskY >= 0) {
-                val target = SafeTapTarget(
-                    arrowId = arrowId,
-                    screenX = bestScreenX,
-                    screenY = bestScreenY,
-                    maskClearancePx = bestClearance,
-                    unblockImpact = impactMap[arrowId] ?: 0
-                )
-                // Prefer targets with comfortable clearance (>= 3 mask px) from neighboring arrows
-                if (bestClearance >= 3) {
-                    return target
-                }
-                if (fallbackBest == null || bestClearance > fallbackBest.maskClearancePx) {
-                    fallbackBest = target
-                }
+            // Distance to empty background (0) OR any other arrow = true interior core depth!
+            // Cap at 5 so very thick heads don't beat a safer isolated spine pixel next to a tight neighbor.
+            val selfDepth = computeSelfInteriorDepth(
+                compIdMask = compIdMask,
+                maskW = maskW,
+                maskH = maskH,
+                mx = mx,
+                my = my,
+                selfId = arrowId,
+                maxSearchRadius = 5
+            )
+
+            val foreignClearance = computeForeignArrowClearance(
+                compIdMask = compIdMask,
+                maskW = maskW,
+                maskH = maskH,
+                mx = mx,
+                my = my,
+                selfId = arrowId,
+                maxSearchRadius = 10
+            )
+            if (foreignClearance < 2) continue
+
+            val distToHead = hypot((sx - headScreenX).toDouble(), (sy - headScreenY).toDouble()).toFloat()
+
+            // Strongly prefer true interior pixels (selfDepth >= 2) over 1px border rims,
+            // and never sacrifice foreign neighbor clearance just for extra thickness.
+            val isStrictlyBetter = when {
+                !foundAny -> true
+                (selfDepth >= 2) != (bestSelfDepth >= 2) -> (selfDepth >= 2)
+                foreignClearance >= 4 && bestForeignClearance < 4 -> true
+                bestForeignClearance >= 4 && foreignClearance < 4 -> false
+                selfDepth != bestSelfDepth -> selfDepth > bestSelfDepth
+                foreignClearance != bestForeignClearance -> foreignClearance > bestForeignClearance
+                else -> distToHead < bestHeadTieDist
+            }
+
+            if (isStrictlyBetter) {
+                foundAny = true
+                bestSelfDepth = selfDepth
+                bestForeignClearance = foreignClearance
+                bestHeadTieDist = distToHead
+                bestScreenX = sx
+                bestScreenY = sy
             }
         }
 
-        // Only accept fallback if it still has at least 2px clearance from foreign arrows
-        return fallbackBest?.takeIf { it.maskClearancePx >= 2 }
+        if (!foundAny || bestForeignClearance < 2) return null
+
+        return SafeTapTarget(
+            arrowId = arrowId,
+            screenX = bestScreenX,
+            screenY = bestScreenY,
+            maskClearancePx = bestForeignClearance,
+            unblockImpact = unblockImpact
+        )
+    }
+
+    /**
+     * Computes Chebyshev distance (capped at [maxSearchRadius]) from `(mx, my)` to the nearest
+     * pixel that is NOT `selfId` (empty background OR foreign arrow).
+     * Value `1` = on outer border/edge touching glow; `>= 2` = strictly inside solid arrow body!
+     */
+    internal fun computeSelfInteriorDepth(
+        compIdMask: IntArray,
+        maskW: Int,
+        maskH: Int,
+        mx: Int,
+        my: Int,
+        selfId: Int,
+        maxSearchRadius: Int
+    ): Int {
+        for (r in 1..maxSearchRadius) {
+            val minX = mx - r
+            val maxX = mx + r
+            val minY = my - r
+            val maxY = my + r
+            if (minX < 0 || maxX >= maskW || minY < 0 || maxY >= maskH) return r
+
+            for (x in minX..maxX) {
+                if (compIdMask[minY * maskW + x] != selfId) return r
+                if (compIdMask[maxY * maskW + x] != selfId) return r
+            }
+            for (y in (minY + 1) until maxY) {
+                if (compIdMask[y * maskW + minX] != selfId) return r
+                if (compIdMask[y * maskW + maxX] != selfId) return r
+            }
+        }
+        return maxSearchRadius + 1
     }
 
     /**
@@ -339,14 +375,12 @@ class SafeTapTargetSelector {
             val minY = (my - r).coerceAtLeast(0)
             val maxY = (my + r).coerceAtMost(maskH - 1)
 
-            // Check top & bottom ring edges
             for (x in minX..maxX) {
                 val topId = compIdMask[minY * maskW + x]
                 if (topId != 0 && topId != selfId) return r
                 val botId = compIdMask[maxY * maskW + x]
                 if (botId != 0 && botId != selfId) return r
             }
-            // Check left & right ring edges
             for (y in (minY + 1) until maxY) {
                 val leftId = compIdMask[y * maskW + minX]
                 if (leftId != 0 && leftId != selfId) return r

@@ -40,9 +40,6 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -74,8 +71,14 @@ import com.example.data.AppLanguage
 import com.example.data.AppSettings
 import com.example.data.GuideSessionState
 import com.example.data.SpeedrunStats
+import com.example.overlay.NeonGlowPalette
 import com.example.ui.PermissionStatusUi
 import com.example.ui.strings.AppCopy
+import com.example.ui.theme.GlassAmbientBackdrop
+import com.example.ui.theme.GlassIconOrb
+import com.example.ui.theme.GlassPillSurface
+import com.example.ui.theme.GlassSurfaceCard
+import com.example.ui.theme.glassPanel
 
 @Composable
 fun HomeScreen(
@@ -96,250 +99,276 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenMiuiGuide: () -> Unit
 ) {
-    val activeAccent = Color(settings.customHighlightColorArgb)
+    val isDark = settings.darkTheme
+    val neonPalette = remember(settings.activeHighlightColorInt, settings.glowIntensity) {
+        NeonGlowPalette.derive(settings.activeHighlightColorInt, settings.glowIntensity)
+    }
+    val activeAccent = Color(neonPalette.midNeonArgb)
     val secondaryGlow = MaterialTheme.colorScheme.secondary
     val hexLabel = remember(settings.customHighlightColorArgb) {
         String.format("#%06X", (settings.customHighlightColorArgb and 0xFFFFFFL))
     }
 
-    Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
-        containerColor = MaterialTheme.colorScheme.background
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            Column(
+    GlassAmbientBackdrop(accentColor = activeAccent, isDark = isDark) {
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = Color.Transparent
+        ) { innerPadding ->
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 620.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
             ) {
-                // Flagship Brand Header Row with New Pro Logo
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 620.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    // Floating Frosted-Glass Top Brand Header Bar with New Glass-Neon Icon
                     Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(15.dp))
-                                .border(
-                                    width = 1.5.dp,
-                                    brush = Brush.linearGradient(
-                                        colors = listOf(activeAccent, secondaryGlow)
-                                    ),
-                                    shape = RoundedCornerShape(15.dp)
-                                )
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.img_pro_logo_fg_1796991261734),
-                                contentDescription = copy.appTitle,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .glassPanel(
+                                shape = RoundedCornerShape(24.dp),
+                                accentColor = activeAccent,
+                                isDark = isDark,
+                                emphasis = 0.5f
                             )
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .border(
+                                        width = 1.5.dp,
+                                        brush = Brush.linearGradient(
+                                            colors = listOf(
+                                                Color.White.copy(alpha = 0.8f),
+                                                activeAccent,
+                                                secondaryGlow
+                                            )
+                                        ),
+                                        shape = RoundedCornerShape(15.dp)
+                                    )
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.img_glass_neon_icon_1798040647571),
+                                    contentDescription = copy.appTitle,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = copy.appTitle,
+                                    style = MaterialTheme.typography.headlineSmall.copy(
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                GlassPillSurface(accentColor = activeAccent, isDark = isDark) {
+                                    Text(
+                                        text = copy.proVersionTag,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = activeAccent,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = copy.appTitle,
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = activeAccent.copy(alpha = 0.14f),
-                                border = BorderStroke(0.75.dp, activeAccent.copy(alpha = 0.45f))
+                        Surface(
+                            onClick = onToggleLanguage,
+                            shape = RoundedCornerShape(50),
+                            color = if (isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.65f),
+                            border = BorderStroke(
+                                1.dp,
+                                Color.White.copy(alpha = if (isDark) 0.30f else 0.9f)
+                            ),
+                            modifier = Modifier.testTag("home_language_toggle")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Translate,
+                                    contentDescription = "Switch Language",
+                                    tint = activeAccent,
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Text(
-                                    text = copy.proVersionTag,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = activeAccent,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    text = if (settings.language == AppLanguage.HINGLISH) "Hinglish" else "EN",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onBackground
                                 )
                             }
                         }
                     }
 
-                    FilledTonalButton(
-                        onClick = onToggleLanguage,
-                        modifier = Modifier.testTag("home_language_toggle"),
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Translate,
-                            contentDescription = "Switch Language",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(if (settings.language == AppLanguage.HINGLISH) "Hinglish" else "EN")
-                    }
-                }
-
-                // Hero Start Guide Card with dynamic custom-color aura
-                Card(
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(
-                        width = 1.2.dp,
-                        color = if (session.isServiceRunning) {
-                            activeAccent.copy(alpha = 0.72f)
-                        } else {
-                            MaterialTheme.colorScheme.outline
-                        }
-                    )
-                ) {
-                    Column(
+                    // Hero Glass Start Guide Card with dynamic neon aura
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .glassPanel(
+                                shape = RoundedCornerShape(26.dp),
+                                accentColor = if (session.isServiceRunning) activeAccent else secondaryGlow,
+                                isDark = isDark,
+                                emphasis = if (session.isServiceRunning) 0.9f else 0.35f
+                            )
                             .drawBehind {
                                 drawCircle(
                                     brush = Brush.radialGradient(
                                         colors = listOf(
-                                            activeAccent.copy(alpha = if (session.isServiceRunning) 0.24f else 0.14f),
+                                            activeAccent.copy(alpha = if (session.isServiceRunning) 0.25f else 0.14f),
                                             Color.Transparent
                                         ),
-                                        center = Offset(size.width * 0.86f, size.height * 0.14f),
-                                        radius = size.width * 0.75f
-                                    )
-                                )
-                                drawCircle(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            secondaryGlow.copy(alpha = 0.11f),
-                                            Color.Transparent
-                                        ),
-                                        center = Offset(size.width * 0.1f, size.height * 0.9f),
-                                        radius = size.width * 0.6f
+                                        center = Offset(size.width * 0.88f, size.height * 0.16f),
+                                        radius = size.width * 0.72f
                                     )
                                 )
                             }
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        val statusText = when {
-                            session.isServiceRunning && session.isOverlayPaused -> copy.guidePausedStatus
-                            session.isServiceRunning -> copy.guideActiveStatus
-                            else -> copy.guideReadyStatus
-                        }
-                        val statusDotColor = when {
-                            session.isServiceRunning && session.isOverlayPaused -> MaterialTheme.colorScheme.tertiary
-                            session.isServiceRunning -> activeAccent
-                            else -> MaterialTheme.colorScheme.secondary
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Box(
+                            val statusText = when {
+                                session.isServiceRunning && session.isOverlayPaused -> copy.guidePausedStatus
+                                session.isServiceRunning -> copy.guideActiveStatus
+                                else -> copy.guideReadyStatus
+                            }
+                            val statusDotColor = when {
+                                session.isServiceRunning && session.isOverlayPaused -> MaterialTheme.colorScheme.tertiary
+                                session.isServiceRunning -> activeAccent
+                                else -> MaterialTheme.colorScheme.secondary
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(statusDotColor)
+                                )
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (session.isServiceRunning) {
+                                        statusDotColor
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+
+                            Button(
+                                onClick = onStartOrStopGuide,
                                 modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(statusDotColor)
-                            )
+                                    .fillMaxWidth()
+                                    .height(58.dp)
+                                    .border(
+                                        width = 1.dp,
+                                        color = Color.White.copy(alpha = 0.42f),
+                                        shape = RoundedCornerShape(18.dp)
+                                    )
+                                    .testTag("start_guide_button"),
+                                shape = RoundedCornerShape(18.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (session.isServiceRunning) {
+                                        MaterialTheme.colorScheme.error.copy(alpha = 0.90f)
+                                    } else {
+                                        activeAccent.copy(alpha = 0.92f)
+                                    },
+                                    contentColor = if (session.isServiceRunning) {
+                                        Color.White
+                                    } else {
+                                        Color(0xFF04140D)
+                                    }
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = if (session.isServiceRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (session.isServiceRunning) copy.stopGuide else copy.startGuide,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (session.isServiceRunning) copy.stopGuide else copy.startGuide,
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onOpenGame,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .background(
+                                        if (isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.50f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .testTag("open_game_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    Color.White.copy(alpha = if (isDark) 0.25f else 0.78f)
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SportsEsports,
+                                    contentDescription = copy.openGame,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = copy.openGame,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+
                             Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (session.isServiceRunning) {
-                                    statusDotColor
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
+                                text = copy.safeOfflineBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-
-                        Button(
-                            onClick = onStartOrStopGuide,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(60.dp)
-                                .testTag("start_guide_button"),
-                            shape = RoundedCornerShape(18.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (session.isServiceRunning) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                contentColor = if (session.isServiceRunning) {
-                                    MaterialTheme.colorScheme.onError
-                                } else {
-                                    MaterialTheme.colorScheme.onPrimary
-                                }
-                            )
-                        ) {
-                            Icon(
-                                imageVector = if (session.isServiceRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                                contentDescription = if (session.isServiceRunning) copy.stopGuide else copy.startGuide,
-                                modifier = Modifier.size(26.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (session.isServiceRunning) copy.stopGuide else copy.startGuide,
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = onOpenGame,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("open_game_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SportsEsports,
-                                contentDescription = copy.openGame,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = copy.openGame,
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        }
-
-                        Text(
-                            text = copy.safeOfflineBadge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
-                }
 
-                // Quick 360-Degree Custom Overlay Color Bar
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable(onClick = onOpenSettings)
-                        .testTag("home_color_wheel_card"),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, activeAccent.copy(alpha = 0.42f))
-                ) {
+                    // Quick 360-Degree Custom Overlay Color Glass Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                            .glassPanel(
+                                shape = RoundedCornerShape(20.dp),
+                                accentColor = activeAccent,
+                                isDark = isDark,
+                                emphasis = 0.25f
+                            )
+                            .clickable(onClick = onOpenSettings)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("home_color_wheel_card"),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -349,10 +378,14 @@ fun HomeScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(activeAccent)
-                                    .border(2.dp, Color.White.copy(alpha = 0.8f), CircleShape),
+                                    .background(
+                                        Brush.radialGradient(
+                                            colors = listOf(Color(neonPalette.hotCoreArgb), activeAccent)
+                                        )
+                                    )
+                                    .border(2.dp, Color.White.copy(alpha = 0.85f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -396,29 +429,19 @@ fun HomeScreen(
                             )
                         }
                     }
-                }
 
-                // Tool #4: Speedrun Telemetry & Live Board Difficulty Analyzer Card
-                SpeedrunTelemetryCard(
-                    stats = speedrunStats,
-                    session = session,
-                    isHinglish = settings.language == AppLanguage.HINGLISH,
-                    accentColor = activeAccent,
-                    onReset = onResetSpeedrunStats
-                )
+                    // Speedrun Telemetry & Live Board Difficulty Analyzer Glass Card
+                    SpeedrunTelemetryCard(
+                        stats = speedrunStats,
+                        session = session,
+                        isHinglish = settings.language == AppLanguage.HINGLISH,
+                        accentColor = activeAccent,
+                        isDark = isDark,
+                        onReset = onResetSpeedrunStats
+                    )
 
-                // Permission Status Card
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                    // Permission Status Glass Card
+                    GlassSurfaceCard(accentColor = secondaryGlow, isDark = isDark) {
                         Text(
                             text = copy.statusCardTitle,
                             style = MaterialTheme.typography.titleMedium,
@@ -434,7 +457,7 @@ fun HomeScreen(
                             onAction = onGrantOverlay
                         )
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        HorizontalDivider(color = Color.White.copy(alpha = if (isDark) 0.10f else 0.45f))
 
                         PermissionStatusRow(
                             label = copy.capturePermLabel,
@@ -445,7 +468,7 @@ fun HomeScreen(
                             onAction = onStartOrStopGuide
                         )
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        HorizontalDivider(color = Color.White.copy(alpha = if (isDark) 0.10f else 0.45f))
 
                         PermissionStatusRow(
                             label = copy.notifPermLabel,
@@ -456,7 +479,7 @@ fun HomeScreen(
                             onAction = onGrantNotification
                         )
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        HorizontalDivider(color = Color.White.copy(alpha = if (isDark) 0.10f else 0.45f))
 
                         PermissionStatusRow(
                             label = copy.autoTapPermLabel,
@@ -467,7 +490,7 @@ fun HomeScreen(
                             onAction = onGrantAutoTap
                         )
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        HorizontalDivider(color = Color.White.copy(alpha = if (isDark) 0.10f else 0.45f))
 
                         PermissionStatusRow(
                             label = copy.miuiPermLabel,
@@ -478,79 +501,73 @@ fun HomeScreen(
                             onAction = onOpenMiuiGuide
                         )
                     }
-                }
 
-                // Quick Tools 2x2 Grid
-                Text(
-                    text = copy.quickToolsTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                    // Quick Tools 2x2 Frosted-Glass Grid
+                    Text(
+                        text = copy.quickToolsTitle,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    ToolTileCard(
-                        icon = Icons.Rounded.CropFree,
-                        title = copy.calibrationTitle,
-                        subtitle = copy.calibrationSub,
-                        accentColor = secondaryGlow,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("nav_calibration_card"),
-                        onClick = onOpenCalibration
-                    )
-                    ToolTileCard(
-                        icon = Icons.Rounded.BugReport,
-                        title = copy.debugTitle,
-                        subtitle = copy.debugSub,
-                        accentColor = secondaryGlow,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("nav_debug_card"),
-                        onClick = onOpenDebug
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    ToolTileCard(
-                        icon = Icons.Rounded.Settings,
-                        title = copy.settingsTitle,
-                        subtitle = copy.settingsSub,
-                        accentColor = activeAccent,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("nav_settings_card"),
-                        onClick = onOpenSettings
-                    )
-                    ToolTileCard(
-                        icon = Icons.Rounded.Smartphone,
-                        title = copy.miuiTitle,
-                        subtitle = copy.miuiSub,
-                        accentColor = secondaryGlow,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("nav_miui_card"),
-                        onClick = onOpenMiuiGuide
-                    )
-                }
-
-                // Short How to Use Card
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        ToolTileCard(
+                            icon = Icons.Rounded.CropFree,
+                            title = copy.calibrationTitle,
+                            subtitle = copy.calibrationSub,
+                            accentColor = secondaryGlow,
+                            isDark = isDark,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("nav_calibration_card"),
+                            onClick = onOpenCalibration
+                        )
+                        ToolTileCard(
+                            icon = Icons.Rounded.BugReport,
+                            title = copy.debugTitle,
+                            subtitle = copy.debugSub,
+                            accentColor = secondaryGlow,
+                            isDark = isDark,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("nav_debug_card"),
+                            onClick = onOpenDebug
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ToolTileCard(
+                            icon = Icons.Rounded.Settings,
+                            title = copy.settingsTitle,
+                            subtitle = copy.settingsSub,
+                            accentColor = activeAccent,
+                            isDark = isDark,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("nav_settings_card"),
+                            onClick = onOpenSettings
+                        )
+                        ToolTileCard(
+                            icon = Icons.Rounded.Smartphone,
+                            title = copy.miuiTitle,
+                            subtitle = copy.miuiSub,
+                            accentColor = secondaryGlow,
+                            isDark = isDark,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("nav_miui_card"),
+                            onClick = onOpenMiuiGuide
+                        )
+                    }
+
+                    // Short How to Use Glass Card
+                    GlassSurfaceCard(accentColor = activeAccent, isDark = isDark) {
                         Text(
                             text = copy.howToUseTitle,
                             style = MaterialTheme.typography.titleMedium,
@@ -561,7 +578,7 @@ fun HomeScreen(
                                 Text(
                                     text = stepTitle,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = activeAccent
                                 )
                                 Text(
                                     text = stepDesc,
@@ -571,9 +588,9 @@ fun HomeScreen(
                             }
                         }
                     }
-                }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
             }
         }
     }
@@ -635,48 +652,35 @@ private fun ToolTileCard(
     title: String,
     subtitle: String,
     accentColor: Color,
+    isDark: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Card(
+    Column(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            .glassPanel(shape = RoundedCornerShape(20.dp), accentColor = accentColor, isDark = isDark)
+            .clickable(onClick = onClick)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = accentColor.copy(alpha = 0.14f),
-                modifier = Modifier.size(40.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = title,
-                        tint = accentColor,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        GlassIconOrb(accentColor = accentColor, isDark = isDark) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = accentColor,
+                modifier = Modifier.size(22.dp)
             )
         }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -686,6 +690,7 @@ private fun SpeedrunTelemetryCard(
     session: GuideSessionState,
     isHinglish: Boolean,
     accentColor: Color,
+    isDark: Boolean,
     onReset: () -> Unit
 ) {
     val liveReport = remember(session.lastDetectedBoard, session.lastSolveResult) {
@@ -698,152 +703,141 @@ private fun SpeedrunTelemetryCard(
         }
     }
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("home_speedrun_telemetry_card"),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f))
+    GlassSurfaceCard(
+        accentColor = accentColor,
+        isDark = isDark,
+        emphasis = 0.25f,
+        modifier = Modifier.testTag("home_speedrun_telemetry_card")
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                GlassIconOrb(accentColor = accentColor, isDark = isDark, sizeDp = 36.dp) {
+                    Icon(
+                        imageVector = Icons.Rounded.Speed,
+                        contentDescription = "Speedrun Telemetry",
+                        tint = accentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = if (isHinglish) "Speedrun & Board Analyzer" else "Speedrun & Board Analyzer",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (isHinglish) "Ultra Turbo Personal Records" else "Ultra Turbo Personal Records",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (stats.levelsCleared > 0) {
+                TextButton(
+                    onClick = onReset,
+                    modifier = Modifier.testTag("reset_speedrun_stats_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Reset Stats",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isHinglish) "Reset" else "Reset",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TelemetryMetricPill(
+                label = "Levels",
+                value = stats.levelsCleared.toString(),
+                accent = accentColor,
+                isDark = isDark,
+                modifier = Modifier.weight(1f)
+            )
+            TelemetryMetricPill(
+                label = if (isHinglish) "Best Time" else "Best PB",
+                value = TurboEtaEstimator.formatDurationPrecise(stats.bestClearTimeMs),
+                accent = accentColor,
+                isDark = isDark,
+                modifier = Modifier.weight(1f)
+            )
+            TelemetryMetricPill(
+                label = if (isHinglish) "Peak Pace" else "Peak/sec",
+                value = if (stats.peakArrowsPerSec > 0f) {
+                    String.format("%.1f/s", stats.peakArrowsPerSec)
+                } else {
+                    "--"
+                },
+                accent = accentColor,
+                isDark = isDark,
+                modifier = Modifier.weight(1f)
+            )
+            TelemetryMetricPill(
+                label = "Arrows",
+                value = stats.totalArrowsCleared.toString(),
+                accent = accentColor,
+                isDark = isDark,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (liveReport != null) {
+            val estMs = TurboEtaEstimator.estimateRemainingMs(
+                remainingArrows = liveReport.totalArrows,
+                remainingWaves = liveReport.waveDepth,
+                isUltraTurbo = true
+            )
+            val badgeColor = when (liveReport.rating) {
+                BoardDifficultyRating.EASY -> Color(0xFF22C55E)
+                BoardDifficultyRating.MEDIUM -> Color(0xFF38BDF8)
+                BoardDifficultyRating.HARD -> Color(0xFFF59E0B)
+                BoardDifficultyRating.INSANE -> Color(0xFFEF4444)
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = badgeColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = accentColor.copy(alpha = 0.16f),
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Speed,
-                                contentDescription = "Speedrun Telemetry",
-                                tint = accentColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                    Column {
-                        Text(
-                            text = if (isHinglish) "Speedrun & Board Analyzer" else "Speedrun & Board Analyzer",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (isHinglish) "Ultra Turbo Personal Records" else "Ultra Turbo Personal Records",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                if (stats.levelsCleared > 0) {
-                    TextButton(
-                        onClick = onReset,
-                        modifier = Modifier.testTag("reset_speedrun_stats_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Reset Stats",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (isHinglish) "Reset" else "Reset",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TelemetryMetricPill(
-                    label = if (isHinglish) "Levels" else "Levels",
-                    value = stats.levelsCleared.toString(),
-                    accent = accentColor,
-                    modifier = Modifier.weight(1f)
-                )
-                TelemetryMetricPill(
-                    label = if (isHinglish) "Best Time" else "Best PB",
-                    value = TurboEtaEstimator.formatDurationPrecise(stats.bestClearTimeMs),
-                    accent = accentColor,
-                    modifier = Modifier.weight(1f)
-                )
-                TelemetryMetricPill(
-                    label = if (isHinglish) "Peak Pace" else "Peak/sec",
-                    value = if (stats.peakArrowsPerSec > 0f) {
-                        String.format("%.1f/s", stats.peakArrowsPerSec)
-                    } else {
-                        "--"
-                    },
-                    accent = accentColor,
-                    modifier = Modifier.weight(1f)
-                )
-                TelemetryMetricPill(
-                    label = if (isHinglish) "Arrows" else "Arrows",
-                    value = stats.totalArrowsCleared.toString(),
-                    accent = accentColor,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            if (liveReport != null) {
-                val estMs = TurboEtaEstimator.estimateRemainingMs(
-                    remainingArrows = liveReport.totalArrows,
-                    remainingWaves = liveReport.waveDepth,
-                    isUltraTurbo = true
-                )
-                val badgeColor = when (liveReport.rating) {
-                    BoardDifficultyRating.EASY -> Color(0xFF22C55E)
-                    BoardDifficultyRating.MEDIUM -> Color(0xFF38BDF8)
-                    BoardDifficultyRating.HARD -> Color(0xFFF59E0B)
-                    BoardDifficultyRating.INSANE -> Color(0xFFEF4444)
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = badgeColor.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${liveReport.rating.labelEn}  |  ${liveReport.waveDepth} Waves  |  Key +${liveReport.maxUnblockImpact}",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = badgeColor
-                        )
-                        Text(
-                            text = "ETA ${TurboEtaEstimator.formatEtaCompact(estMs)}",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+                    Text(
+                        text = "${liveReport.rating.labelEn}  |  ${liveReport.waveDepth} Waves  |  Key +${liveReport.maxUnblockImpact}",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = badgeColor
+                    )
+                    Text(
+                        text = "ETA ${TurboEtaEstimator.formatEtaCompact(estMs)}",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                 }
             }
         }
@@ -855,12 +849,17 @@ private fun TelemetryMetricPill(
     label: String,
     value: String,
     accent: Color,
+    isDark: Boolean,
     modifier: Modifier = Modifier
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        shape = RoundedCornerShape(13.dp),
+        color = if (isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.56f),
+        border = BorderStroke(
+            0.8.dp,
+            Color.White.copy(alpha = if (isDark) 0.18f else 0.78f)
+        )
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),

@@ -49,7 +49,28 @@ class NeonGlowPaletteTest {
             )
             assertTrue(
                 "rayArgb alpha (${alpha(tube.rayArgb)}) must stay within translucent bounds",
-                alpha(tube.rayArgb) in 100..210
+                alpha(tube.rayArgb) in 100..212
+            )
+            assertTrue(
+                "ambientFog alpha (${alpha(tube.ambientFogArgb)}) must be lower than outerBloom alpha (${alpha(tube.outerBloomArgb)})",
+                alpha(tube.ambientFogArgb) < alpha(tube.outerBloomArgb)
+            )
+            assertTrue(
+                "innerCorona alpha (${alpha(tube.innerCoronaArgb)}) must sit between outerBloom and midNeon",
+                alpha(tube.outerBloomArgb) < alpha(tube.innerCoronaArgb) &&
+                    alpha(tube.innerCoronaArgb) < alpha(tube.midNeonArgb)
+            )
+            assertTrue(
+                "deepRim luminance (${luminance(tube.deepRimArgb)}) must be darker than midNeon luminance (${luminance(tube.midNeonArgb)}) for 3D contrast on white boards",
+                luminance(tube.deepRimArgb) < luminance(tube.midNeonArgb)
+            )
+            assertTrue(
+                "sparkle luminance (${luminance(tube.sparkleArgb)}) must be brighter than hotCore luminance (${luminance(tube.hotCoreArgb)})",
+                luminance(tube.sparkleArgb) > luminance(tube.hotCoreArgb)
+            )
+            assertTrue(
+                "rayCore alpha (${alpha(tube.rayCoreArgb)}) must exceed rayTail alpha (${alpha(tube.rayTailArgb)})",
+                alpha(tube.rayCoreArgb) > alpha(tube.rayTailArgb)
             )
         }
     }

@@ -21,13 +21,11 @@ import com.example.overlay.HudSymbolView.Symbol
 import kotlin.math.abs
 
 /**
- * Clean 2-Tier Dark-Glass Floating Assistant HUD (Zero Emojis — 100% Custom Vector Symbols).
+ * Clean 2-Tier Premium Glassmorphism Floating Assistant HUD (Zero Emojis — 100% Vector Symbols).
  *
- * Keeps ALL existing features while making the popup menu dramatically simpler & cleaner:
- * - Tier 1 (Primary Deck): Stats, Scan, Ultra Turbo, Auto-Play | Overlay, Auto-Scan, Tools toggle
- * - Tier 2 (Collapsible Tools Drawer, closed by default): Auto-Chain, Key Shot | X-Ray,
- *   Wave Clear | 3-Step
- * - Pinned bottom strip: Color | Ghost | Exit
+ * Uses [GlassPanelDrawable], [GlassOrbDrawable], and [GlassButtonDrawable] for translucent
+ * frosted-glass depth, upper-left specular light sweep, internal neon refraction orbs, and
+ * hairline frosted rim borders.
  */
 @SuppressLint("ViewConstructor")
 class FloatingBubbleView(
@@ -55,13 +53,14 @@ class FloatingBubbleView(
         val container: LinearLayout,
         val icon: HudSymbolView,
         val label: TextView,
-        val bgDrawable: GradientDrawable
+        val bgDrawable: GlassButtonDrawable
     ) {
         var lastBg: Int = 0
         var lastFg: Int = 0
         var lastBorder: Int = 0
         var lastStrokePx: Int = -1
         var lastRadiusPx: Float = -1f
+        var lastGlossAlpha: Int = -1
         var initialized: Boolean = false
     }
 
@@ -92,11 +91,11 @@ class FloatingBubbleView(
     private val panelContent: LinearLayout
     private val toolsDrawerContainer: LinearLayout
 
-    // Reusable cached drawables (zero GC allocation during rapid bursts)
-    private val orbBgDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    // Premium frosted glass drawables (reusable, zero GC churn)
+    private val orbBgDrawable = GlassOrbDrawable()
     private val orbDotDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
-    private val panelBgDrawable = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE }
-    private val statsBgDrawable = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE }
+    private val panelBgDrawable = GlassPanelDrawable(cornerRadiusPx = dp(22).toFloat())
+    private val statsBgDrawable = GlassButtonDrawable()
 
     private val statsHeader: TextView
     private val btnScan: HudButtonRow
@@ -125,18 +124,18 @@ class FloatingBubbleView(
     private var lastOrbStrokeColor = 0
     private var lastOrbStrokePx = -1
     private var lastDotColor = 0
-    private var lastPanelBorderColor = 0
+    private var lastPanelAccent = 0
     private var lastStatsColor = 0
 
     init {
         orientation = VERTICAL
         gravity = Gravity.START
 
-        // 1. Sleek corner orb with custom-drawn Canvas vector symbol
+        // 1. 3D Frosted Crystal Glass Orb with custom-drawn Canvas vector symbol
         val orbSize = dp(52)
         bubbleOrb = FrameLayout(context).apply {
             layoutParams = LayoutParams(orbSize, orbSize)
-            elevation = dp(10).toFloat()
+            elevation = dp(12).toFloat()
             background = orbBgDrawable
             contentDescription = "Arrow Guide Floating Bubble"
         }
@@ -160,7 +159,7 @@ class FloatingBubbleView(
         bubbleOrb.addView(orbSymbol)
         bubbleOrb.addView(orbStatusDot)
 
-        // Prominent 1-tap RED Emergency Stop pill beside the orb whenever active
+        // Prominent 1-tap Glass-Crimson Emergency Stop pill beside the orb whenever active
         emergencyStopPill = createButtonRow(
             iconSizeDp = 14,
             textSizeSp = 12f,
@@ -186,12 +185,12 @@ class FloatingBubbleView(
             }
         }
 
-        // Compact Live ETA Timer pill right beside the Emergency Stop popup
+        // Compact Frosted-Glass Live ETA Timer pill right beside STOP ULTRA
         etaTimerPill = createButtonRow(
             iconSizeDp = 13,
             textSizeSp = 11.6f,
             minHeightDp = 40,
-            horizontalPaddingDp = 9,
+            horizontalPaddingDp = 10,
             fullWidth = false
         ).apply {
             label.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -213,30 +212,26 @@ class FloatingBubbleView(
             addView(etaTimerPill.container)
         }
 
-        // 2. Clean 2-Tier Dark-Glass Control Deck
-        panelBgDrawable.cornerRadius = dp(18).toFloat()
-        panelBgDrawable.setColor(Color.argb(244, 11, 16, 26))
-
+        // 2. Clean 2-Tier Premium Frosted-Glass Control Deck
         panelContainer = LinearLayout(context).apply {
             orientation = VERTICAL
             background = panelBgDrawable
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            layoutParams = LayoutParams(dp(236), LayoutParams.WRAP_CONTENT).apply {
+            setPadding(dp(11), dp(11), dp(11), dp(11))
+            layoutParams = LayoutParams(dp(240), LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(8)
             }
-            elevation = dp(14).toFloat()
+            elevation = dp(16).toFloat()
             visibility = GONE
         }
 
-        statsBgDrawable.cornerRadius = dp(10).toFloat()
         statsHeader = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.0f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             gravity = Gravity.CENTER
             background = statsBgDrawable
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(dp(8), dp(7), dp(8), dp(7))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(7)
+                bottomMargin = dp(8)
             }
         }
         panelContainer.addView(statsHeader)
@@ -263,7 +258,7 @@ class FloatingBubbleView(
         }
         panelContainer.addView(panelScrollView)
 
-        // Tier 1: Primary Essentials (compact, clean, unobstructed!)
+        // Tier 1: Primary Essentials
         btnScan = createButtonRow(iconSizeDp = 15, textSizeSp = 12.2f, minHeightDp = 42).apply {
             container.setOnClickListener { onScanClick() }
         }
@@ -294,7 +289,6 @@ class FloatingBubbleView(
         }
         panelContent.addView(btnTurbo.container)
 
-        // Compact 2-col row: Auto-Play | Overlay
         btnAutoPlay = createButtonRow(
             iconSizeDp = 14,
             textSizeSp = 11.4f,
@@ -354,7 +348,6 @@ class FloatingBubbleView(
         }
         panelContent.addView(btnAutoScan.container)
 
-        // In-menu Emergency STOP button (appears only when active)
         btnEmergencyStopPanel = createButtonRow(iconSizeDp = 14, textSizeSp = 12f, minHeightDp = 40).apply {
             container.visibility = GONE
             container.setOnTouchListener { _, event ->
@@ -369,7 +362,7 @@ class FloatingBubbleView(
         }
         panelContent.addView(btnEmergencyStopPanel.container)
 
-        // Tier 2: Collapsible Tools Drawer Toggle (keeps popup super clean by default!)
+        // Tier 2: Collapsible Frosted-Glass Tools Drawer
         btnToolsToggle = createButtonRow(iconSizeDp = 14, textSizeSp = 11.6f, minHeightDp = 36).apply {
             container.setOnClickListener {
                 toolsDrawerExpanded = !toolsDrawerExpanded
@@ -583,7 +576,7 @@ class FloatingBubbleView(
             gravity = Gravity.CENTER_VERTICAL
             maxLines = 1
         }
-        val bgDrawable = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE }
+        val bgDrawable = GlassButtonDrawable()
         val row = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER
@@ -748,14 +741,15 @@ class FloatingBubbleView(
     }
 
     private fun applyVisualState() {
-        val accent = NeonGlowPalette.derive(
+        val neon = NeonGlowPalette.derive(
             currentSettings.activeHighlightColorInt,
             currentSettings.glowIntensity
-        ).midNeonArgb
+        )
+        val accent = neon.midNeonArgb
         val isHi = currentSettings.language == AppLanguage.HINGLISH
-        val amber = Color.rgb(245, 158, 11)
-        val greenBright = Color.rgb(34, 197, 94)
-        val redBright = Color.rgb(220, 38, 38)
+        val amber = Color.rgb(251, 191, 36)
+        val greenBright = Color.rgb(34, 211, 118)
+        val redBright = Color.rgb(239, 68, 68)
 
         val anyBotRunning = turboOn || autoTapOn || standbyNextLevel
 
@@ -777,7 +771,7 @@ class FloatingBubbleView(
             }
             orbSymbol.layoutParams = FrameLayout.LayoutParams(targetIconPx, targetIconPx, Gravity.CENTER)
         }
-        val targetAlpha = if (stealthCompact) 0.48f else 1.0f
+        val targetAlpha = if (stealthCompact) 0.52f else 1.0f
         if (bubbleOrb.alpha != targetAlpha) {
             bubbleOrb.alpha = targetAlpha
         }
@@ -786,8 +780,7 @@ class FloatingBubbleView(
         if (lastOrbStrokeColor != orbColor || lastOrbStrokePx != orbStrokePx) {
             lastOrbStrokeColor = orbColor
             lastOrbStrokePx = orbStrokePx
-            orbBgDrawable.setColor(Color.argb(242, 11, 16, 26))
-            orbBgDrawable.setStroke(orbStrokePx, orbColor)
+            orbBgDrawable.updateStyle(orbColor, orbStrokePx.toFloat())
         }
 
         val activeOrbSymbol = when {
@@ -818,11 +811,12 @@ class FloatingBubbleView(
             row = emergencyStopPill,
             symbol = Symbol.EMERGENCY_STOP,
             text = if (turboOn || standbyNextLevel) "STOP ULTRA" else "STOP",
-            bg = Color.argb(248, 220, 38, 38),
+            bg = Color.argb(228, 220, 38, 38),
             fg = Color.WHITE,
-            border = Color.rgb(254, 202, 202),
+            border = Color.argb(220, 254, 202, 202),
             cornerRadiusDp = 22f,
-            strokeWidthDp = 2
+            strokeWidthDp = 1.5f,
+            glossAlpha = 74
         )
 
         val showEta = anyBotRunning && !expanded && !etaText.isNullOrBlank()
@@ -835,18 +829,23 @@ class FloatingBubbleView(
                 row = etaTimerPill,
                 symbol = Symbol.TIMER_CLOCK,
                 text = etaText ?: "SCAN...",
-                bg = Color.argb(244, 11, 16, 26),
+                bg = Color.argb(212, 13, 21, 35),
                 fg = timerAccent,
-                border = timerAccent,
+                border = withAlpha(timerAccent, 205),
                 cornerRadiusDp = 20f,
-                strokeWidthDp = 2
+                strokeWidthDp = 1.4f,
+                glossAlpha = 56
             )
         }
 
-        val panelBorderColor = withAlpha(if (anyBotRunning) greenBright else accent, 150)
-        if (lastPanelBorderColor != panelBorderColor) {
-            lastPanelBorderColor = panelBorderColor
-            panelBgDrawable.setStroke(dp(1), panelBorderColor)
+        val panelAccent = if (anyBotRunning) greenBright else accent
+        if (lastPanelAccent != panelAccent) {
+            lastPanelAccent = panelAccent
+            panelBgDrawable.updateStyle(
+                accentArgb = panelAccent,
+                cornerPx = dp(22).toFloat(),
+                strokePx = dpFloat(1.3f)
+            )
         }
 
         val headerText = computeHeaderText()
@@ -856,21 +855,28 @@ class FloatingBubbleView(
         val headerColor = when {
             overlayPaused || standbyNextLevel -> amber
             anyBotRunning -> greenBright
-            else -> accent
+            else -> neon.hotCoreArgb
         }
         if (lastStatsColor != headerColor) {
             lastStatsColor = headerColor
             statsHeader.setTextColor(headerColor)
-            statsBgDrawable.setColor(withAlpha(headerColor, 34))
+            statsBgDrawable.updateStyle(
+                bgArgb = withAlpha(panelAccent, 40),
+                borderArgb = withAlpha(panelAccent, 130),
+                cornerPx = dp(12).toFloat(),
+                strokeWidthPx = dpFloat(1f),
+                glossAlpha = 44
+            )
         }
 
-        val offGrayBg = Color.rgb(51, 65, 85)
-        val offGrayText = Color.rgb(226, 232, 240)
-        val offGrayBorder = Color.rgb(100, 116, 139)
+        // Translucent frosted glass button palettes
+        val glassOffBg = Color.argb(46, 226, 232, 240)
+        val glassOffText = Color.rgb(241, 245, 249)
+        val glassOffBorder = Color.argb(110, 226, 232, 240)
 
-        val onGreenBg = Color.rgb(34, 197, 94)
-        val onGreenText = Color.rgb(8, 20, 12)
-        val onGreenBorder = Color.rgb(134, 239, 172)
+        val glassOnBg = Color.argb(198, 22, 196, 108)
+        val glassOnText = Color.rgb(5, 22, 14)
+        val glassOnBorder = Color.argb(220, 187, 247, 208)
 
         styleButtonRow(
             row = btnScan,
@@ -880,27 +886,32 @@ class FloatingBubbleView(
                 isHi -> "Scan Karo"
                 else -> "Scan Now"
             },
-            bg = accent,
-            fg = Color.rgb(8, 12, 20),
-            border = accent
+            bg = withAlpha(accent, 226),
+            fg = Color.rgb(6, 12, 20),
+            border = Color.argb(230, 255, 255, 255),
+            cornerRadiusDp = 14f,
+            strokeWidthDp = 1.2f,
+            glossAlpha = 78
         )
 
         styleButtonRow(
             row = btnTurbo,
             symbol = Symbol.TURBO_BOLT,
             text = if (turboOn) "ULTRA TURBO: ON" else "ULTRA TURBO",
-            bg = if (turboOn) onGreenBg else offGrayBg,
-            fg = if (turboOn) onGreenText else offGrayText,
-            border = if (turboOn) onGreenBorder else offGrayBorder
+            bg = if (turboOn) glassOnBg else glassOffBg,
+            fg = if (turboOn) glassOnText else glassOffText,
+            border = if (turboOn) glassOnBorder else glassOffBorder,
+            cornerRadiusDp = 14f,
+            glossAlpha = if (turboOn) 72 else 42
         )
 
         styleButtonRow(
             row = btnAutoPlay,
             symbol = Symbol.AUTO_PLAY,
             text = if (autoTapOn) "Auto: ON" else "Auto-Play",
-            bg = if (autoTapOn) onGreenBg else offGrayBg,
-            fg = if (autoTapOn) onGreenText else offGrayText,
-            border = if (autoTapOn) onGreenBorder else offGrayBorder
+            bg = if (autoTapOn) glassOnBg else glassOffBg,
+            fg = if (autoTapOn) glassOnText else glassOffText,
+            border = if (autoTapOn) glassOnBorder else glassOffBorder
         )
 
         val overlayIsOn = !overlayPaused
@@ -908,18 +919,18 @@ class FloatingBubbleView(
             row = btnOverlayToggle,
             symbol = if (overlayIsOn) Symbol.EYE_ON else Symbol.EYE_OFF,
             text = if (overlayIsOn) "Glow: ON" else "Glow: OFF",
-            bg = if (overlayIsOn) onGreenBg else offGrayBg,
-            fg = if (overlayIsOn) onGreenText else offGrayText,
-            border = if (overlayIsOn) onGreenBorder else offGrayBorder
+            bg = if (overlayIsOn) glassOnBg else glassOffBg,
+            fg = if (overlayIsOn) glassOnText else glassOffText,
+            border = if (overlayIsOn) glassOnBorder else glassOffBorder
         )
 
         styleButtonRow(
             row = btnAutoScan,
             symbol = Symbol.SYNC_RING,
             text = if (autoScanOn) "Auto-Scan: ON" else "Auto-Scan: OFF",
-            bg = if (autoScanOn) onGreenBg else offGrayBg,
-            fg = if (autoScanOn) onGreenText else offGrayText,
-            border = if (autoScanOn) onGreenBorder else offGrayBorder
+            bg = if (autoScanOn) glassOnBg else glassOffBg,
+            fg = if (autoScanOn) glassOnText else glassOffText,
+            border = if (autoScanOn) glassOnBorder else glassOffBorder
         )
 
         val showStopPanel = anyBotRunning
@@ -930,9 +941,10 @@ class FloatingBubbleView(
             row = btnEmergencyStopPanel,
             symbol = Symbol.EMERGENCY_STOP,
             text = "EMERGENCY STOP",
-            bg = redBright,
+            bg = withAlpha(redBright, 226),
             fg = Color.WHITE,
-            border = Color.rgb(254, 202, 202)
+            border = Color.argb(220, 254, 202, 202),
+            glossAlpha = 72
         )
 
         val xrayOn = currentSettings.showExitPaths || currentSettings.showBlockedOutlines
@@ -949,9 +961,10 @@ class FloatingBubbleView(
             row = btnToolsToggle,
             symbol = if (toolsDrawerExpanded) Symbol.CHEVRON_UP else Symbol.CHEVRON_DOWN,
             text = toolsText,
-            bg = Color.argb(180, 30, 41, 59),
-            fg = if (activeExtrasCount > 0) accent else Color.rgb(203, 213, 225),
-            border = if (activeExtrasCount > 0) withAlpha(accent, 140) else Color.rgb(71, 85, 105)
+            bg = if (activeExtrasCount > 0) withAlpha(accent, 44) else Color.argb(38, 255, 255, 255),
+            fg = if (activeExtrasCount > 0) neon.hotCoreArgb else Color.rgb(226, 232, 240),
+            border = if (activeExtrasCount > 0) withAlpha(accent, 145) else Color.argb(90, 255, 255, 255),
+            glossAlpha = 36
         )
 
         // Tools drawer items
@@ -959,54 +972,54 @@ class FloatingBubbleView(
             row = btnAutoChain,
             symbol = Symbol.CHAIN_LINK,
             text = if (autoChainOn) "Auto-Chain: ON" else "Auto-Chain: OFF",
-            bg = if (autoChainOn) onGreenBg else offGrayBg,
-            fg = if (autoChainOn) onGreenText else offGrayText,
-            border = if (autoChainOn) onGreenBorder else offGrayBorder
+            bg = if (autoChainOn) glassOnBg else glassOffBg,
+            fg = if (autoChainOn) glassOnText else glassOffText,
+            border = if (autoChainOn) glassOnBorder else glassOffBorder
         )
 
         styleButtonRow(
             row = btnKeySniper,
             symbol = Symbol.KEY_SNIPER,
             text = "Key Shot",
-            bg = Color.argb(56, 245, 158, 11),
-            fg = Color.rgb(253, 224, 71),
-            border = Color.argb(180, 245, 158, 11)
+            bg = Color.argb(66, 245, 158, 11),
+            fg = Color.rgb(254, 240, 138),
+            border = Color.argb(185, 251, 191, 36)
         )
 
         styleButtonRow(
             row = btnXray,
             symbol = Symbol.XRAY_BEAM,
             text = if (xrayOn) "X-Ray: ON" else "X-Ray",
-            bg = if (xrayOn) onGreenBg else offGrayBg,
-            fg = if (xrayOn) onGreenText else offGrayText,
-            border = if (xrayOn) onGreenBorder else offGrayBorder
+            bg = if (xrayOn) glassOnBg else glassOffBg,
+            fg = if (xrayOn) glassOnText else glassOffText,
+            border = if (xrayOn) glassOnBorder else glassOffBorder
         )
 
         styleButtonRow(
             row = btnWaveClear,
             symbol = Symbol.WAVE_BURST,
             text = "Wave Clear",
-            bg = Color.argb(54, 56, 189, 248),
-            fg = Color.rgb(125, 211, 252),
-            border = Color.argb(180, 56, 189, 248)
+            bg = Color.argb(66, 56, 189, 248),
+            fg = Color.rgb(186, 230, 253),
+            border = Color.argb(185, 125, 211, 252)
         )
 
         styleButtonRow(
             row = btnChainPreview,
             symbol = Symbol.CHAIN_STEPS,
             text = if (chainPreviewOn) "3-Step: ON" else "3-Step",
-            bg = if (chainPreviewOn) onGreenBg else offGrayBg,
-            fg = if (chainPreviewOn) onGreenText else offGrayText,
-            border = if (chainPreviewOn) onGreenBorder else offGrayBorder
+            bg = if (chainPreviewOn) glassOnBg else glassOffBg,
+            fg = if (chainPreviewOn) glassOnText else glassOffText,
+            border = if (chainPreviewOn) glassOnBorder else glassOffBorder
         )
 
         styleButtonRow(
             row = btnColor,
             symbol = Symbol.COLOR_RING,
             text = "Color",
-            bg = withAlpha(accent, 42),
-            fg = accent,
-            border = withAlpha(accent, 165)
+            bg = withAlpha(accent, 48),
+            fg = neon.hotCoreArgb,
+            border = withAlpha(accent, 175)
         )
 
         val ghostOn = currentSettings.stealthMiniOrbEnabled
@@ -1014,18 +1027,18 @@ class FloatingBubbleView(
             row = btnGhost,
             symbol = Symbol.GHOST_ORB,
             text = "Ghost",
-            bg = if (ghostOn) onGreenBg else offGrayBg,
-            fg = if (ghostOn) onGreenText else offGrayText,
-            border = if (ghostOn) onGreenBorder else offGrayBorder
+            bg = if (ghostOn) glassOnBg else glassOffBg,
+            fg = if (ghostOn) glassOnText else glassOffText,
+            border = if (ghostOn) glassOnBorder else glassOffBorder
         )
 
         styleButtonRow(
             row = btnClose,
             symbol = Symbol.CLOSE_X,
             text = if (isHi) "Band" else "Exit",
-            bg = Color.argb(52, 239, 68, 68),
-            fg = Color.rgb(252, 165, 165),
-            border = Color.argb(145, 239, 68, 68)
+            bg = Color.argb(62, 239, 68, 68),
+            fg = Color.rgb(254, 202, 202),
+            border = Color.argb(165, 248, 113, 113)
         )
     }
 
@@ -1037,7 +1050,8 @@ class FloatingBubbleView(
         fg: Int,
         border: Int,
         cornerRadiusDp: Float = 12f,
-        strokeWidthDp: Int = 1
+        strokeWidthDp: Float = 1f,
+        glossAlpha: Int = 46
     ) {
         row.icon.setSymbol(symbol, fg)
         if (row.label.text.toString() != text) {
@@ -1046,20 +1060,20 @@ class FloatingBubbleView(
         if (row.lastFg != fg || !row.initialized) {
             row.label.setTextColor(fg)
         }
-        val radiusPx = dp(cornerRadiusDp.toInt()).toFloat()
-        val strokePx = dp(strokeWidthDp)
+        val radiusPx = dpFloat(cornerRadiusDp)
+        val strokePx = dpFloat(strokeWidthDp)
         if (!row.initialized || row.lastBg != bg || row.lastBorder != border ||
-            row.lastStrokePx != strokePx || row.lastRadiusPx != radiusPx
+            row.lastStrokePx != strokePx.toInt() || row.lastRadiusPx != radiusPx ||
+            row.lastGlossAlpha != glossAlpha
         ) {
             row.initialized = true
             row.lastBg = bg
             row.lastFg = fg
             row.lastBorder = border
-            row.lastStrokePx = strokePx
+            row.lastStrokePx = strokePx.toInt()
             row.lastRadiusPx = radiusPx
-            row.bgDrawable.cornerRadius = radiusPx
-            row.bgDrawable.setColor(bg)
-            row.bgDrawable.setStroke(strokePx, border)
+            row.lastGlossAlpha = glossAlpha
+            row.bgDrawable.updateStyle(bg, border, radiusPx, strokePx, glossAlpha)
         } else {
             row.lastFg = fg
         }
@@ -1070,4 +1084,5 @@ class FloatingBubbleView(
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun dpFloat(value: Float): Float = value * resources.displayMetrics.density
 }

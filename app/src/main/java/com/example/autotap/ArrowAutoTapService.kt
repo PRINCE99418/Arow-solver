@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class ArrowAutoTapService : AccessibilityService() {
 
     companion object {
-        private const val SYNTHETIC_TAP_DURATION_MS = 25L
+        private const val SYNTHETIC_TAP_DURATION_MS = 20L
 
         @Volatile
         private var activeInstance: ArrowAutoTapService? = null
@@ -73,9 +73,8 @@ class ArrowAutoTapService : AccessibilityService() {
         }
 
         /**
-         * Dispatches ONE clean ultra-short non-continuing tap gesture at exact screen coordinates
-         * `(screenX, screenY)`. Uses 25ms by default and 12ms in Ultra Turbo 20ms Mode — always
-         * releasing InputDispatcher immediately so physical touchscreen NEVER freezes.
+         * Dispatches ONE crisp single-point micro-touch gesture at exact screen coordinates
+         * `(screenX, screenY)` directly on the arrow stroke core — zero drag/slop drift.
          */
         suspend fun performSafeTap(
             screenX: Float,
@@ -87,7 +86,7 @@ class ArrowAutoTapService : AccessibilityService() {
             if (screenX < 2f || screenY < 2f) return false
             if (!tapInFlight.compareAndSet(false, true)) return false
 
-            val safeDuration = durationMs.coerceIn(10L, 45L)
+            val safeDuration = durationMs.coerceIn(12L, 40L)
 
             return try {
                 withContext(Dispatchers.Main.immediate) {
@@ -96,7 +95,7 @@ class ArrowAutoTapService : AccessibilityService() {
 
                     val result = CompletableDeferred<Boolean>()
                     val tapPath = Path().apply { moveTo(screenX, screenY) }
-                    // Ultra-short non-continuing stroke so physical touchscreen NEVER freezes!
+                    // Crisp non-continuing micro-touch so InputDispatcher never freezes or drags!
                     val stroke = GestureDescription.StrokeDescription(
                         tapPath,
                         0L,

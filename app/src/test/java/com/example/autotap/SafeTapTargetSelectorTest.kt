@@ -129,4 +129,87 @@ class SafeTapTargetSelectorTest {
         )
         assertNull("Must not tap when no arrow is actively highlighted", result)
     }
+
+    @Test
+    fun prefersInteriorCoreOverOuterRimTouchingGlow() {
+        val maskW = 100
+        val maskH = 100
+        val compMask = IntArray(maskW * maskH)
+
+        // Thick 7x7 safe arrow body covering x=30..36, y=40..46
+        for (y in 40..46) {
+            for (x in 30..36) {
+                compMask[y * maskW + x] = 1
+            }
+        }
+        // Neighboring blocked arrow at x=25, y=40..46 (foreign clearance from center x=33 is 8, from outer rim x=36 is 11)
+        for (y in 40..46) compMask[y * maskW + 25] = 2
+
+        val arrow1 = Arrow(1, listOf(GridCell(2, 2)), GridCell(2, 2), Direction.RIGHT)
+        val arrow2 = Arrow(2, listOf(GridCell(2, 1)), GridCell(2, 1), Direction.UP)
+
+        val outerRimIdx = 43 * maskW + 36 // selfDepth == 1 (border rim touching glow), foreignClearance == 11
+        val coreIdx = 43 * maskW + 33     // selfDepth == 4 (dead-center core), foreignClearance == 8
+
+        val visual1 = DetectedArrowVisual(
+            arrow = arrow1,
+            boundsInBitmap = Rect2D(300f, 600f, 370f, 670f),
+            headCenterInBitmap = Point2D(365f, 635f), // rim is even closer to head!
+            tipPointInBitmap = Point2D(365f, 635f),
+            polylineInBitmap = listOf(Point2D(300f, 635f), Point2D(365f, 635f)),
+            colorArgb = 0xFF19243C.toInt(),
+            confidence = 0.99f,
+            pixelCount = 49,
+            sampledCoreMaskIndices = intArrayOf(outerRimIdx, coreIdx)
+        )
+        val visual2 = DetectedArrowVisual(
+            arrow = arrow2,
+            boundsInBitmap = Rect2D(250f, 600f, 260f, 670f),
+            headCenterInBitmap = Point2D(255f, 605f),
+            tipPointInBitmap = Point2D(255f, 605f),
+            polylineInBitmap = listOf(Point2D(255f, 665f), Point2D(255f, 605f)),
+            colorArgb = 0xFF19243C.toInt(),
+            confidence = 0.99f,
+            pixelCount = 7,
+            sampledCoreMaskIndices = intArrayOf(43 * maskW + 25)
+        )
+
+        val board = DetectedBoard(
+            board = BoardState(rows = 5, cols = 5, arrows = listOf(arrow1, arrow2)),
+            boardRectBitmap = Rect2D(0f, 200f, 1000f, 1200f),
+            cellWidthPx = 200f,
+            cellHeightPx = 200f,
+            visuals = mapOf(1 to visual1, 2 to visual2),
+            bitmapWidth = 1000,
+            bitmapHeight = 2000,
+            autoDetected = true,
+            blockersById = mapOf(1 to emptySet(), 2 to setOf(1)),
+            maskWidth = maskW,
+            maskHeight = maskH,
+            maskCropRectBitmap = Rect2D(0f, 200f, 1000f, 1200f),
+            compIdMask = compMask,
+            bgColorArgb = 0xFFFFFFFF.toInt()
+        )
+        val solution = SolveResult.Solved(
+            orderedArrowIds = listOf(1, 2),
+            freeNow = setOf(1),
+            blockedNow = setOf(2)
+        )
+
+        val selector = SafeTapTargetSelector()
+        assertEquals(1, selector.computeSelfInteriorDepth(compMask, maskW, maskH, 36, 43, 1, 5))
+        assertEquals(4, selector.computeSelfInteriorDepth(compMask, maskW, maskH, 33, 43, 1, 5))
+
+        val target = selector.selectNextSafeTarget(
+            detectedBoard = board,
+            solveResult = solution,
+            highlightedPrimaryIds = setOf(1),
+            realScreenW = 1000,
+            realScreenH = 2000
+        )
+        assertNotNull(target)
+        // mx=33 -> bmpX=(33+0.5)*10=335; rim mx=36 -> 365
+        assertTrue("Expected interior core tap near x=335 (not outer rim 365), got ${target!!.screenX}", target.screenX in 328f..342f)
+    }
 }
+

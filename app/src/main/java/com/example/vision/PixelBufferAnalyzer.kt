@@ -596,10 +596,21 @@ class PixelBufferAnalyzer {
         val pixels = comp.pixels
         if (pixels.isEmpty()) return IntArray(0)
         val interior = ArrayList<Int>(min(pixels.size, 256))
+        var maxDistInComp = 0
         for (p in pixels) {
-            if (distMap[p] >= minCoreDist) interior.add(p)
+            val d = distMap[p]
+            if (d > maxDistInComp) maxDistInComp = d
+            if (d >= minCoreDist) interior.add(p)
         }
-        val useInterior = interior.size >= 8
+        // On thin dense 80+ arrow boards, fall back to the deepest center-spine pixels (never outer rim!).
+        if (interior.size < 8 && maxDistInComp > 0) {
+            interior.clear()
+            val adaptiveCutoff = max(1, (maxDistInComp * 0.72f).toInt())
+            for (p in pixels) {
+                if (distMap[p] >= adaptiveCutoff) interior.add(p)
+            }
+        }
+        val useInterior = interior.isNotEmpty()
         val sourceSize = if (useInterior) interior.size else pixels.size
         if (sourceSize <= maxSamples) {
             return if (useInterior) interior.toIntArray() else pixels.copyOf()

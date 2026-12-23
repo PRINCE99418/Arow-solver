@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -142,7 +143,9 @@ private fun ArrowGuideRoot(
                         navController.navigate(Routes.HOME) {
                             popUpTo(Routes.ONBOARDING) { inclusive = true }
                         }
-                    }
+                    },
+                    isDark = settings.darkTheme,
+                    accentColor = Color(settings.activeHighlightColorInt)
                 )
             }
 
@@ -185,7 +188,9 @@ private fun ArrowGuideRoot(
                     session = session,
                     onSave = { profile, done -> viewModel.saveCalibrationAndRetest(profile, done) },
                     onReset = { done -> viewModel.resetCalibration(done) },
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.popBackStack() },
+                    isDark = settings.darkTheme,
+                    accentColor = Color(settings.activeHighlightColorInt)
                 )
             }
 
@@ -193,7 +198,9 @@ private fun ArrowGuideRoot(
                 DebugViewScreen(
                     copy = copy,
                     session = session,
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.popBackStack() },
+                    isDark = settings.darkTheme,
+                    accentColor = Color(settings.activeHighlightColorInt)
                 )
             }
 
@@ -226,7 +233,9 @@ private fun ArrowGuideRoot(
                     onOpenAutostart = { PermissionHelpers.openMiuiAutostart(context) },
                     onOpenPopupPerms = { PermissionHelpers.openMiuiOtherPermissions(context) },
                     onOpenBattery = { PermissionHelpers.openBatteryOptimizationSettings(context) },
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.popBackStack() },
+                    isDark = settings.darkTheme,
+                    accentColor = Color(settings.activeHighlightColorInt)
                 )
             }
         }

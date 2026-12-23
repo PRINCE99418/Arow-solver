@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import android.graphics.Color as AndroidColor
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -29,25 +27,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,7 +64,11 @@ import com.example.data.AppLanguage
 import com.example.data.AppSettings
 import com.example.data.HighlightColorPreset
 import com.example.data.HighlightMode
+import com.example.overlay.NeonGlowPalette
 import com.example.ui.strings.AppCopy
+import com.example.ui.theme.GlassAmbientBackdrop
+import com.example.ui.theme.GlassSurfaceCard
+import com.example.ui.theme.GlassTopBar
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -82,7 +76,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     copy: AppCopy,
@@ -104,58 +98,66 @@ fun SettingsScreen(
     onOverlayOffsetChange: (Int, Int) -> Unit,
     onBack: () -> Unit
 ) {
-    val activeColor = Color(settings.customHighlightColorArgb)
+    val isDark = settings.darkTheme
+    val neonPalette = remember(settings.activeHighlightColorInt, settings.glowIntensity) {
+        NeonGlowPalette.derive(settings.activeHighlightColorInt, settings.glowIntensity)
+    }
+    val activeColor = Color(neonPalette.midNeonArgb)
     val hexString = remember(settings.customHighlightColorArgb) {
         String.format("#%06X", (settings.customHighlightColorArgb and 0xFFFFFFL))
     }
 
-    Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                title = { Text(copy.setHeader, style = MaterialTheme.typography.titleLarge) },
-                navigationIcon = {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("settings_back_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = copy.back)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
+    GlassAmbientBackdrop(accentColor = activeColor, isDark = isDark) {
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = Color.Transparent,
+            topBar = {
+                GlassTopBar(
+                    title = copy.setHeader,
+                    subtitle = copy.proVersionTag,
+                    accentColor = activeColor,
+                    isDark = isDark,
+                    backContentDescription = copy.back,
+                    backTestTag = "settings_back_button",
+                    onBack = onBack
                 )
-            )
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            Column(
+            }
+        ) { innerPadding ->
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 600.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
             ) {
-                // 360-Degree Custom Color Wheel + Quick Presets + Live Arrow Preview
-                SettingsCard(title = copy.setColorWheelTitle) {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        // Live Arrow-Shape Preview Banner
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 600.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // 360-Degree Custom Color Wheel + Quick Presets + Live Optical Neon & Ray Preview
+                    GlassSurfaceCard(
+                        accentColor = activeColor,
+                        isDark = isDark,
+                        emphasis = 0.45f
+                    ) {
+                        Text(
+                            text = copy.setColorWheelTitle,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    if (isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.56f)
+                                )
                                 .border(
                                     width = 1.dp,
-                                    color = activeColor.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(14.dp)
+                                    color = activeColor.copy(alpha = 0.48f),
+                                    shape = RoundedCornerShape(16.dp)
                                 )
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -166,8 +168,8 @@ fun SettingsScreen(
                                 glowIntensity = settings.glowIntensity,
                                 showExitRay = settings.showExitPaths,
                                 modifier = Modifier
-                                    .size(width = 96.dp, height = 56.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .size(width = 114.dp, height = 64.dp)
+                                    .clip(RoundedCornerShape(12.dp))
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
@@ -195,7 +197,7 @@ fun SettingsScreen(
                                             .size(18.dp)
                                             .clip(CircleShape)
                                             .background(activeColor)
-                                            .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape)
+                                            .border(1.dp, Color.White.copy(alpha = 0.8f), CircleShape)
                                     )
                                     Text(
                                         text = hexString,
@@ -209,7 +211,6 @@ fun SettingsScreen(
                             }
                         }
 
-                        // Interactive 360-degree HSV Color Wheel
                         ColorWheelPicker(
                             selectedColorArgb = settings.customHighlightColorArgb,
                             brightnessLabel = copy.setColorBrightness,
@@ -217,7 +218,6 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings_color_wheel")
                         )
 
-                        // Quick Preset Swatches
                         Text(
                             text = copy.setHighlightColor,
                             style = MaterialTheme.typography.labelMedium,
@@ -247,7 +247,7 @@ fun SettingsScreen(
                                             .background(swatchColor)
                                             .border(
                                                 width = if (selected) 3.dp else 1.dp,
-                                                color = if (selected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
+                                                color = if (selected) Color.White else Color.White.copy(alpha = 0.25f),
                                                 shape = CircleShape
                                             ),
                                         contentAlignment = Alignment.Center
@@ -274,29 +274,35 @@ fun SettingsScreen(
                             }
                         }
                     }
-                }
 
-                // Language Selector
-                SettingsCard(title = copy.setLanguage) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FilterChip(
-                            selected = settings.language == AppLanguage.HINGLISH,
-                            onClick = { onLanguageChange(AppLanguage.HINGLISH) },
-                            label = { Text("Hinglish") },
-                            modifier = Modifier.testTag("lang_hinglish_chip")
+                    // Language Selector
+                    GlassSurfaceCard(accentColor = activeColor, isDark = isDark) {
+                        Text(
+                            text = copy.setLanguage,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                         )
-                        FilterChip(
-                            selected = settings.language == AppLanguage.ENGLISH,
-                            onClick = { onLanguageChange(AppLanguage.ENGLISH) },
-                            label = { Text("English") },
-                            modifier = Modifier.testTag("lang_english_chip")
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FilterChip(
+                                selected = settings.language == AppLanguage.HINGLISH,
+                                onClick = { onLanguageChange(AppLanguage.HINGLISH) },
+                                label = { Text("Hinglish") },
+                                modifier = Modifier.testTag("lang_hinglish_chip")
+                            )
+                            FilterChip(
+                                selected = settings.language == AppLanguage.ENGLISH,
+                                onClick = { onLanguageChange(AppLanguage.ENGLISH) },
+                                label = { Text("English") },
+                                modifier = Modifier.testTag("lang_english_chip")
+                            )
+                        }
                     }
-                }
 
-                // Intensity & Ultra-Fast Zero-Flicker Scan Speed Sliders
-                SettingsCard(title = copy.setScanInterval) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Intensity & Scan Speed Sliders
+                    GlassSurfaceCard(accentColor = activeColor, isDark = isDark) {
+                        Text(
+                            text = copy.setScanInterval,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
                         Column {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -363,21 +369,27 @@ fun SettingsScreen(
                                 Text(
                                     text = "${(settings.glowIntensity * 100).roundToInt()}%",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = activeColor
                                 )
                             }
                             Slider(
                                 value = settings.glowIntensity,
                                 onValueChange = onGlowChange,
-                                valueRange = 0.2f..1.0f
+                                valueRange = 0.2f..1.0f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = activeColor,
+                                    activeTrackColor = activeColor
+                                )
                             )
                         }
                     }
-                }
 
-                // Pro Safety & Special Controls
-                SettingsCard(title = copy.setProControlsTitle) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Pro Safety & Special Controls
+                    GlassSurfaceCard(accentColor = MaterialTheme.colorScheme.secondary, isDark = isDark) {
+                        Text(
+                            text = copy.setProControlsTitle,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
                         SettingsToggleRow(
                             label = copy.setShakeToStop,
                             checked = settings.shakeToStopEnabled,
@@ -397,20 +409,9 @@ fun SettingsScreen(
                             onCheckedChange = onStealthMiniOrbChange
                         )
                     }
-                }
 
-                // Visual Toggles
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                    // Visual Toggles
+                    GlassSurfaceCard(accentColor = MaterialTheme.colorScheme.secondary, isDark = isDark) {
                         SettingsToggleRow(
                             label = copy.setShowBlockedOutlines,
                             checked = settings.showBlockedOutlines,
@@ -424,11 +425,13 @@ fun SettingsScreen(
                             onCheckedChange = onDarkThemeChange
                         )
                     }
-                }
 
-                // Optional Fine Overlay Alignment (MIUI / HyperOS cutout/theme safety nudge)
-                SettingsCard(title = copy.setOverlayAlignTitle) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Optional Fine Overlay Alignment (Xiaomi / HyperOS)
+                    GlassSurfaceCard(accentColor = activeColor, isDark = isDark) {
+                        Text(
+                            text = copy.setOverlayAlignTitle,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -470,9 +473,9 @@ fun SettingsScreen(
                             Text(copy.setOverlayOffsetReset)
                         }
                     }
-                }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
+                }
             }
         }
     }
@@ -489,7 +492,6 @@ private fun ColorWheelPicker(
     var sat by remember { mutableFloatStateOf(0.93f) }
     var brightness by remember { mutableFloatStateOf(0.91f) }
 
-    // Sync HSV state whenever an external preset or stored color updates.
     LaunchedEffect(selectedColorArgb) {
         val hsv = FloatArray(3)
         AndroidColor.colorToHSV(selectedColorArgb.toInt(), hsv)
@@ -559,14 +561,12 @@ private fun ColorWheelPicker(
                     Color(AndroidColor.HSVToColor(floatArrayOf(360f, 1f, brightness)))
                 )
 
-                // Outer hue ring
                 drawCircle(
                     brush = Brush.sweepGradient(colors = sweepColors, center = center),
                     radius = radius,
                     center = center
                 )
 
-                // Center saturation blend to white-at-brightness
                 val centerWhite = Color(brightness, brightness, brightness, 1f)
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -578,15 +578,13 @@ private fun ColorWheelPicker(
                     center = center
                 )
 
-                // Crisp metallic border around wheel
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.22f),
+                    color = Color.White.copy(alpha = 0.35f),
                     radius = radius,
                     center = center,
-                    style = Stroke(width = 3f)
+                    style = Stroke(width = 3.5f)
                 )
 
-                // Selected thumb indicator
                 val rad = Math.toRadians(hue.toDouble())
                 val thumbX = center.x + (radius * sat * cos(rad)).toFloat()
                 val thumbY = center.y + (radius * sat * sin(rad)).toFloat()
@@ -611,7 +609,6 @@ private fun ColorWheelPicker(
             }
         }
 
-        // Brightness Slider
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -652,89 +649,79 @@ private fun LiveArrowColorPreview(
     modifier: Modifier = Modifier
 ) {
     val neon = remember(highlightColorArgb, glowIntensity) {
-        com.example.overlay.NeonGlowPalette.derive(highlightColorArgb, glowIntensity)
+        NeonGlowPalette.derive(highlightColorArgb, glowIntensity)
     }
-    val outerColor = Color(neon.outerBloomArgb)
-    val midColor = Color(neon.midNeonArgb)
-    val coreColor = Color(neon.hotCoreArgb)
 
     Canvas(modifier = modifier.background(Color(0xFFF8FAFC))) {
         val w = size.width
         val h = size.height
-        for (gx in 1..5) {
+        for (gx in 1..6) {
             for (gy in 1..3) {
                 drawCircle(
                     color = Color(0xFFD5DCE6),
                     radius = 2f,
-                    center = Offset(w * gx / 6f, h * gy / 4f)
+                    center = Offset(w * gx / 7f, h * gy / 4f)
                 )
             }
         }
         val arrowPath = Path().apply {
-            moveTo(w * 0.16f, h * 0.72f)
-            lineTo(w * 0.16f, h * 0.34f)
-            lineTo(w * 0.56f, h * 0.34f)
+            moveTo(w * 0.14f, h * 0.72f)
+            lineTo(w * 0.14f, h * 0.36f)
+            lineTo(w * 0.50f, h * 0.36f)
         }
+        val tipX = w * 0.63f
+        val tipY = h * 0.36f
         val headPath = Path().apply {
-            moveTo(w * 0.68f, h * 0.34f)
-            lineTo(w * 0.49f, h * 0.16f)
-            lineTo(w * 0.49f, h * 0.52f)
+            moveTo(tipX, tipY)
+            lineTo(w * 0.44f, h * 0.17f)
+            lineTo(w * 0.44f, h * 0.55f)
             close()
         }
-        // Layer 1: Wide glowing outer aura
-        drawPath(
-            path = arrowPath,
-            color = outerColor,
-            style = Stroke(width = 16f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-        drawPath(
-            path = headPath,
-            color = outerColor,
-            style = Stroke(width = 10f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-        // Layer 2: Electric vivid neon body
-        drawPath(
-            path = arrowPath,
-            color = midColor,
-            style = Stroke(width = 7.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-        drawPath(path = headPath, color = midColor)
-        // Layer 3: Crisp shining white-tinted core tube
-        drawPath(
-            path = arrowPath,
-            color = coreColor,
-            style = Stroke(width = 2.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
+        val innerHeadPath = Path().apply {
+            moveTo(tipX - w * 0.03f, tipY)
+            lineTo(w * 0.48f, h * 0.27f)
+            lineTo(w * 0.48f, h * 0.45f)
+            close()
+        }
+
+        // 6-stage optical light falloff preview matching live overlay!
+        drawPath(arrowPath, Color(neon.ambientFogArgb), style = Stroke(26f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(arrowPath, Color(neon.outerBloomArgb), style = Stroke(18f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(headPath, Color(neon.outerBloomArgb), style = Stroke(12f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(arrowPath, Color(neon.innerCoronaArgb), style = Stroke(11.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(arrowPath, Color(neon.deepRimArgb), style = Stroke(8.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(arrowPath, Color(neon.midNeonArgb), style = Stroke(6.8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(headPath, Color(neon.midNeonArgb))
+        drawPath(arrowPath, Color(neon.hotCoreArgb), style = Stroke(2.8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(innerHeadPath, Color(neon.hotCoreArgb))
+        drawPath(arrowPath, Color(neon.sparkleArgb), style = Stroke(1.2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+
+        // Volumetric starburst light rays shooting off arrow tip
+        val rayAngles = floatArrayOf(0f, 0.35f, -0.35f, 0.72f, -0.72f)
+        val rayLens = floatArrayOf(28f, 21f, 21f, 15f, 15f)
+        for (i in rayAngles.indices) {
+            val a = rayAngles[i].toDouble()
+            val len = rayLens[i] * (0.75f + 0.35f * glowIntensity)
+            val rx = cos(a).toFloat()
+            val ry = sin(a).toFloat()
+            val mid = Offset(tipX + rx * (len * 0.45f), tipY + ry * (len * 0.45f))
+            val end = Offset(tipX + rx * len, tipY + ry * len)
+            drawLine(Color(neon.rayTailArgb), mid, end, strokeWidth = 3f, cap = StrokeCap.Round)
+            drawLine(Color(neon.sparkleArgb), Offset(tipX, tipY), mid, strokeWidth = 1.6f, cap = StrokeCap.Round)
+        }
+        // Starburst glint orb at tip
+        drawCircle(Color(neon.outerBloomArgb), radius = 10f, center = Offset(tipX, tipY))
+        drawCircle(Color(neon.hotCoreArgb), radius = 4.5f, center = Offset(tipX, tipY))
+        drawCircle(Color(neon.sparkleArgb), radius = 2.2f, center = Offset(tipX, tipY))
+
         if (showExitRay) {
             drawLine(
                 color = Color(neon.rayArgb),
-                start = Offset(w * 0.70f, h * 0.34f),
-                end = Offset(w * 0.96f, h * 0.34f),
-                strokeWidth = 3f,
+                start = Offset(tipX + 4f, tipY),
+                end = Offset(w * 0.96f, tipY),
+                strokeWidth = 2.5f,
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
             )
-        }
-    }
-}
-
-@Composable
-private fun SettingsCard(
-    title: String,
-    content: @Composable () -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(text = title, style = MaterialTheme.typography.titleSmall)
-            content()
         }
     }
 }

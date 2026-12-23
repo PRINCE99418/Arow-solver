@@ -66,7 +66,7 @@ class GuideForegroundService : Service() {
         private const val NOTIFICATION_ID = 4107
         private const val MAX_TAPS_PER_VERIFIED_WAVE = 16
         private const val MAX_TAPS_PER_ULTRA_WAVE = 48
-        private const val ULTRA_TURBO_TAP_DURATION_MS = 22L
+        private const val ULTRA_TURBO_TAP_DURATION_MS = 20L
         private const val ULTRA_TURBO_TAP_DELAY_MS = 18L
         private const val ULTRA_TURBO_CONFIRM_POLL_MS = 16L
         private const val ULTRA_TURBO_CONFIRM_MAX_POLLS = 20
@@ -1151,24 +1151,28 @@ class GuideForegroundService : Service() {
                         break
                     }
 
-                    // Zero-Copy 0.02ms Live Pre-Tap Ink Check: NEVER click empty space / phantom arrow!
-                    val targetVisual = waveSnapshotBoard.visuals[target.arrowId]
-                    val arrowPresentNow = verifyLiveArrowPresentBeforeTap(
-                        screenX = target.screenX,
-                        screenY = target.screenY,
-                        expectedArrowColorArgb = targetVisual?.colorArgb ?: Color.rgb(16, 30, 58),
-                        bgColorArgb = waveSnapshotBoard.bgColorArgb
-                    )
-                    if (!arrowPresentNow) {
-                        abortedPhantomIds.add(target.arrowId)
-                        overlayController.eraseArrowInstant(
-                            arrowId = target.arrowId,
-                            safeCount = (waveFreeIds.size - tappedInWave.size - abortedPhantomIds.size).coerceAtLeast(0),
-                            remainingCount = (totalWaveBoardArrows - tappedInWave.size).coerceAtLeast(0),
-                            liveEta = currentEtaLabel
+                    // Right after a fresh clean scan (Wave 0), the raw arrow is guaranteed physically present;
+                    // for subsequent taps/waves run a tight 3x3 micro-core check (never outer glow!).
+                    val needsLiveCheck = !(wavesSinceCleanScan == 0 && tapsDoneThisWave == 0)
+                    if (needsLiveCheck) {
+                        val targetVisual = waveSnapshotBoard.visuals[target.arrowId]
+                        val arrowPresentNow = verifyLiveArrowPresentBeforeTap(
+                            screenX = target.screenX,
+                            screenY = target.screenY,
+                            expectedArrowColorArgb = targetVisual?.colorArgb ?: Color.rgb(16, 30, 58),
+                            bgColorArgb = waveSnapshotBoard.bgColorArgb
                         )
-                        needsFullCleanScan = true
-                        break
+                        if (!arrowPresentNow) {
+                            abortedPhantomIds.add(target.arrowId)
+                            overlayController.eraseArrowInstant(
+                                arrowId = target.arrowId,
+                                safeCount = (waveFreeIds.size - tappedInWave.size - abortedPhantomIds.size).coerceAtLeast(0),
+                                remainingCount = (totalWaveBoardArrows - tappedInWave.size).coerceAtLeast(0),
+                                liveEta = currentEtaLabel
+                            )
+                            needsFullCleanScan = true
+                            break
+                        }
                     }
 
                     // Blazing-fast 8ms non-continuing tap (zero touch freeze!)
@@ -1600,9 +1604,9 @@ class GuideForegroundService : Service() {
     }
 
     /**
-     * Zero-Copy 0.02ms live pre-tap safety check: reads the 7x7 pixel window directly under
-     * `frameLock` (ZERO 10MB bitmap copy!) and verifies `(screenX, screenY)` truly contains arrow
-     * ink (raw arrow or arrow under our translucent highlight) — NEVER empty background!
+     * Tight 3x3 micro-core pre-tap safety check: reads the exact 3x3 pixels directly under
+     * `(screenX, screenY)` and verifies real arrow ink OR exact inner plasma neon core —
+     * NEVER passing on wide outer glow/bloom halo pixels sitting over empty background!
      */
     private fun verifyLiveArrowPresentBeforeTap(
         screenX: Float,
@@ -1610,17 +1614,22 @@ class GuideForegroundService : Service() {
         expectedArrowColorArgb: Int,
         bgColorArgb: Int
     ): Boolean {
-        val neonMid = com.example.overlay.NeonGlowPalette.derive(
+        val neon = com.example.overlay.NeonGlowPalette.derive(
             currentSettings.activeHighlightColorInt,
             currentSettings.glowIntensity
-        ).midNeonArgb
-        val overlayColor = neonMid
+        )
+        val overlayColor = neon.midNeonArgb
+        val coreColor = neon.hotCoreArgb
         val alpha = ZeroFlickerTapTracker.PRIMARY_OVERLAY_ALPHA
         val inv = 1f - alpha
 
         val ovR = (overlayColor shr 16) and 0xFF
         val ovG = (overlayColor shr 8) and 0xFF
         val ovB = overlayColor and 0xFF
+
+        val coreR = (coreColor shr 16) and 0xFF
+        val coreG = (coreColor shr 8) and 0xFF
+        val coreB = coreColor and 0xFF
 
         val arrR = (expectedArrowColorArgb shr 16) and 0xFF
         val arrG = (expectedArrowColorArgb shr 8) and 0xFF
@@ -1646,10 +1655,11 @@ class GuideForegroundService : Service() {
             val bx = (screenX * w / captureManager.realWidthPx.coerceAtLeast(1)).roundToInt().coerceIn(0, w - 1)
             val by = (screenY * h / captureManager.realHeightPx.coerceAtLeast(1)).roundToInt().coerceIn(0, h - 1)
 
-            val minX = (bx - 3).coerceAtLeast(0)
-            val maxX = (bx + 3).coerceAtMost(w - 1)
-            val minY = (by - 3).coerceAtLeast(0)
-            val maxY = (by + 3).coerceAtMost(h - 1)
+            // Tight 3x3 micro-core window (radius 1) — never triggers on surrounding bloom halo!
+            val minX = (bx - 1).coerceAtLeast(0)
+            val maxX = (bx + 1).coerceAtMost(w - 1)
+            val minY = (by - 1).coerceAtLeast(0)
+            val maxY = (by + 1).coerceAtMost(h - 1)
             val pw = maxX - minX + 1
             val ph = maxY - minY + 1
 
@@ -1664,15 +1674,16 @@ class GuideForegroundService : Service() {
 
                 val distRawArr = abs(r - arrR) + abs(g - arrG) + abs(b - arrB)
                 val distBlendArr = abs(r - blendedArrR) + abs(g - blendedArrG) + abs(b - blendedArrB)
-                val distPresent = min(distRawArr, distBlendArr)
+                val distCore = abs(r - coreR) + abs(g - coreG) + abs(b - coreB)
+                val distPresent = min(min(distRawArr, distBlendArr), distCore)
 
                 val distRawBg = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
                 val distBlendBg = abs(r - blendedBgR) + abs(g - blendedBgG) + abs(b - blendedBgB)
                 val distEmpty = min(distRawBg, distBlendBg)
 
-                if (distPresent < distEmpty * 0.85f && distPresent < 155) {
+                if (distPresent < distEmpty * 0.85f && distPresent < 145) {
                     inkPixels++
-                    if (inkPixels >= 3) return@withLatestFrameLock true
+                    if (inkPixels >= 2) return@withLatestFrameLock true
                 }
             }
             false
