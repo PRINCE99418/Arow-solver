@@ -39,6 +39,7 @@ class OverlayController(
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
     private var highlightView: HighlightOverlayView? = null
+    private var highlightParams: WindowManager.LayoutParams? = null
     private var bubbleView: FloatingBubbleView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var isPaused: Boolean = false
@@ -55,17 +56,22 @@ class OverlayController(
         if (highlightView == null) {
             val hView = HighlightOverlayView(context)
             val hParams = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
+                screenW,
+                screenH,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                x = 0
+                y = 0
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     layoutInDisplayCutoutMode =
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
@@ -73,6 +79,7 @@ class OverlayController(
             val added = runCatching {
                 windowManager.addView(hView, hParams)
                 highlightView = hView
+                highlightParams = hParams
                 true
             }.getOrDefault(false)
             if (!added) return false
@@ -95,6 +102,10 @@ class OverlayController(
                 x = edgeMargin
                 // Place cleanly in the empty white margin above the board (clear of arrows & pause button!)
                 y = (screenH * 0.145f).toInt().coerceAtLeast((52 * density).toInt())
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
             }
 
             val bView = FloatingBubbleView(
@@ -227,10 +238,19 @@ class OverlayController(
         realHeightPx: Int
     ) {
         isPaused = isOverlayPaused
+        val sizeChanged = (realWidthPx > 0 && realWidthPx != screenW) ||
+            (realHeightPx > 0 && realHeightPx != screenH)
         if (realWidthPx > 0) screenW = realWidthPx
         if (realHeightPx > 0) screenH = realHeightPx
 
         highlightView?.let { v ->
+            if (sizeChanged && v.isAttachedToWindow) {
+                highlightParams?.let { p ->
+                    p.width = screenW
+                    p.height = screenH
+                    runCatching { windowManager.updateViewLayout(v, p) }
+                }
+            }
             val targetVis = if (isOverlayPaused) View.GONE else View.VISIBLE
             if (v.visibility != targetVis) v.visibility = targetVis
             v.updateOverlayState(
@@ -298,5 +318,6 @@ class OverlayController(
 
         highlightView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         highlightView = null
+        highlightParams = null
     }
 }

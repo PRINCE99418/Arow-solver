@@ -45,6 +45,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -100,6 +101,7 @@ fun SettingsScreen(
     onHapticFeedbackChange: (Boolean) -> Unit,
     onStealthMiniOrbChange: (Boolean) -> Unit,
     onDarkThemeChange: (Boolean) -> Unit,
+    onOverlayOffsetChange: (Int, Int) -> Unit,
     onBack: () -> Unit
 ) {
     val activeColor = Color(settings.customHighlightColorArgb)
@@ -160,7 +162,8 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             LiveArrowColorPreview(
-                                highlightColor = activeColor,
+                                highlightColorArgb = settings.activeHighlightColorInt,
+                                glowIntensity = settings.glowIntensity,
                                 showExitRay = settings.showExitPaths,
                                 modifier = Modifier
                                     .size(width = 96.dp, height = 56.dp)
@@ -423,6 +426,52 @@ fun SettingsScreen(
                     }
                 }
 
+                // Optional Fine Overlay Alignment (MIUI / HyperOS cutout/theme safety nudge)
+                SettingsCard(title = copy.setOverlayAlignTitle) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(copy.setOverlayOffsetX, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "${settings.overlayOffsetXPx} px",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = activeColor
+                            )
+                        }
+                        Slider(
+                            value = settings.overlayOffsetXPx.toFloat(),
+                            onValueChange = { onOverlayOffsetChange(it.roundToInt(), settings.overlayOffsetYPx) },
+                            valueRange = -24f..24f
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(copy.setOverlayOffsetY, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "${settings.overlayOffsetYPx} px",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = activeColor
+                            )
+                        }
+                        Slider(
+                            value = settings.overlayOffsetYPx.toFloat(),
+                            onValueChange = { onOverlayOffsetChange(settings.overlayOffsetXPx, it.roundToInt()) },
+                            valueRange = -24f..24f
+                        )
+                        TextButton(
+                            onClick = { onOverlayOffsetChange(0, 0) },
+                            modifier = Modifier.align(Alignment.End).testTag("reset_overlay_offset_btn")
+                        ) {
+                            Text(copy.setOverlayOffsetReset)
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(14.dp))
             }
         }
@@ -597,14 +646,21 @@ private fun ColorWheelPicker(
 
 @Composable
 private fun LiveArrowColorPreview(
-    highlightColor: Color,
+    highlightColorArgb: Int,
+    glowIntensity: Float,
     showExitRay: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val neon = remember(highlightColorArgb, glowIntensity) {
+        com.example.overlay.NeonGlowPalette.derive(highlightColorArgb, glowIntensity)
+    }
+    val outerColor = Color(neon.outerBloomArgb)
+    val midColor = Color(neon.midNeonArgb)
+    val coreColor = Color(neon.hotCoreArgb)
+
     Canvas(modifier = modifier.background(Color(0xFFF8FAFC))) {
         val w = size.width
         val h = size.height
-        // Faint puzzle grid dots
         for (gx in 1..5) {
             for (gy in 1..3) {
                 drawCircle(
@@ -614,38 +670,45 @@ private fun LiveArrowColorPreview(
                 )
             }
         }
-        // Twisting L-shaped puzzle arrow recolored with chosen overlay tint
         val arrowPath = Path().apply {
             moveTo(w * 0.16f, h * 0.72f)
             lineTo(w * 0.16f, h * 0.34f)
             lineTo(w * 0.56f, h * 0.34f)
         }
-        drawPath(
-            path = arrowPath,
-            color = highlightColor.copy(alpha = 0.26f),
-            style = Stroke(width = 12f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-        drawPath(
-            path = arrowPath,
-            color = highlightColor,
-            style = Stroke(width = 5.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-        // Arrowhead pointing right
         val headPath = Path().apply {
-            moveTo(w * 0.48f, h * 0.18f)
-            lineTo(w * 0.64f, h * 0.34f)
-            lineTo(w * 0.48f, h * 0.50f)
+            moveTo(w * 0.68f, h * 0.34f)
+            lineTo(w * 0.49f, h * 0.16f)
+            lineTo(w * 0.49f, h * 0.52f)
+            close()
         }
+        // Layer 1: Wide glowing outer aura
+        drawPath(
+            path = arrowPath,
+            color = outerColor,
+            style = Stroke(width = 16f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
         drawPath(
             path = headPath,
-            color = highlightColor,
-            style = Stroke(width = 5.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            color = outerColor,
+            style = Stroke(width = 10f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
-        // Optional Exit Laser Ray
+        // Layer 2: Electric vivid neon body
+        drawPath(
+            path = arrowPath,
+            color = midColor,
+            style = Stroke(width = 7.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(path = headPath, color = midColor)
+        // Layer 3: Crisp shining white-tinted core tube
+        drawPath(
+            path = arrowPath,
+            color = coreColor,
+            style = Stroke(width = 2.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
         if (showExitRay) {
             drawLine(
-                color = highlightColor.copy(alpha = 0.8f),
-                start = Offset(w * 0.68f, h * 0.34f),
+                color = Color(neon.rayArgb),
+                start = Offset(w * 0.70f, h * 0.34f),
                 end = Offset(w * 0.96f, h * 0.34f),
                 strokeWidth = 3f,
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))

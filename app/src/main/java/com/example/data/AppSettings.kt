@@ -43,7 +43,10 @@ data class AppSettings(
     val hapticFeedbackEnabled: Boolean = true,
     val stealthMiniOrbEnabled: Boolean = false,
     val darkTheme: Boolean = true,
-    val hasCompletedOnboarding: Boolean = false
+    val hasCompletedOnboarding: Boolean = false,
+    /** Optional fine X/Y pixel nudge for MIUI/HyperOS cutout or theme alignment edge cases (-24..24 px). */
+    val overlayOffsetXPx: Int = 0,
+    val overlayOffsetYPx: Int = 0
 ) {
     val activeHighlightColorInt: Int get() = customHighlightColorArgb.toInt()
 }

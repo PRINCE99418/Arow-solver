@@ -238,8 +238,9 @@ class PixelBufferAnalyzer {
         val bgR = (bgColor shr 16) and 0xFF
         val bgG = (bgColor shr 8) and 0xFF
         val bgB = bgColor and 0xFF
-        val bgLuma = (299 * bgR + 587 * bgG + 114 * bgB) / 1000
+        val bgLuma = (77 * bgR + 150 * bgG + 29 * bgB) shr 8
         val isLightCanvas = bgLuma >= 175
+        val isCrispWhiteBoard = bgLuma >= 215
 
         val exMinX = if (excludeRectBitmap != null) {
             ((excludeRectBitmap.left - cropLeft) * scale).toInt() - 10
@@ -268,7 +269,7 @@ class PixelBufferAnalyzer {
             ghostR = (ovR * alpha + bgR * inv).roundToInt().coerceIn(0, 255)
             ghostG = (ovG * alpha + bgG * inv).roundToInt().coerceIn(0, 255)
             ghostB = (ovB * alpha + bgB * inv).roundToInt().coerceIn(0, 255)
-            ghostLuma = (299 * ghostR + 587 * ghostG + 114 * ghostB) / 1000
+            ghostLuma = (77 * ghostR + 150 * ghostG + 29 * ghostB) shr 8
         } else {
             ghostR = 0
             ghostG = 0
@@ -279,6 +280,8 @@ class PixelBufferAnalyzer {
         val fgMask = scratch.fgMask
         var fgCount = 0
         val hasExclude = excludeRectBitmap != null
+        val darkCutoff = if (isCrispWhiteBoard) bgLuma - 64 else bgLuma - 72
+        val brightCutoff = bgLuma + 68
         for (wy in 0 until workH) {
             val rowOff = wy * workW
             val rowInExY = hasExclude && wy in exMinY..exMaxY
@@ -290,7 +293,7 @@ class PixelBufferAnalyzer {
                 val r = (c shr 16) and 0xFF
                 val g = (c shr 8) and 0xFF
                 val b = c and 0xFF
-                val luma = (299 * r + 587 * g + 114 * b) / 1000
+                val luma = (77 * r + 150 * g + 29 * b) shr 8
 
                 if (hasGhostGuard) {
                     val distToGhost = abs(r - ghostR) + abs(g - ghostG) + abs(b - ghostB)
@@ -303,15 +306,21 @@ class PixelBufferAnalyzer {
                 }
 
                 val isInk = if (isLightCanvas) {
-                    val darkEnough = luma <= bgLuma - 72
-                    val maxCh = max(r, max(g, b))
-                    val minCh = min(r, min(g, b))
-                    val saturatedColorStroke = (maxCh - minCh >= 62) && luma < 178
-                    darkEnough || saturatedColorStroke
+                    if (luma <= darkCutoff) {
+                        true
+                    } else if (luma < 178) {
+                        val maxCh = max(r, max(g, b))
+                        val minCh = min(r, min(g, b))
+                        (maxCh - minCh) >= 62
+                    } else {
+                        false
+                    }
                 } else {
-                    val brightEnough = luma >= bgLuma + 68
-                    val dist = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
-                    brightEnough || dist >= 165
+                    if (luma >= brightCutoff) {
+                        true
+                    } else {
+                        (abs(r - bgR) + abs(g - bgG) + abs(b - bgB)) >= 165
+                    }
                 }
 
                 if (isInk) {
@@ -544,8 +553,8 @@ class PixelBufferAnalyzer {
         }
 
         val blockersById = LinkedHashMap<Int, Set<Int>>(finalComponents.size * 2)
-        // Wide corridor band covers full arrow shaft + slight bevel without spilling into parallel lanes
-        val rayHalfBand = max(2, (estimatedStrokeWidth * 0.60f).roundToInt()).coerceAtMost(5)
+        // Balanced corridor band catches real blockers reliably on dense 80+ arrow boards without spilling into adjacent lanes.
+        val rayHalfBand = max(2, (estimatedStrokeWidth * 0.56f).roundToInt()).coerceAtMost(4)
 
         for (comp in finalComponents) {
             val info = headAnalyses[comp.id] ?: continue

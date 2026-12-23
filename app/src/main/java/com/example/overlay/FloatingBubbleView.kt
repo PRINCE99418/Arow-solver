@@ -21,15 +21,13 @@ import com.example.overlay.HudSymbolView.Symbol
 import kotlin.math.abs
 
 /**
- * Clean, Custom-Designed Dark-Glass Floating Assistant HUD (Zero Emojis — 100% Custom Vector Symbols!).
+ * Clean 2-Tier Dark-Glass Floating Assistant HUD (Zero Emojis — 100% Custom Vector Symbols).
  *
- * Anti-Lag & Anti-Clipping Architecture:
- * - Reuses cached [GradientDrawable] objects and skips unchanged text/layout updates so 20ms Ultra Turbo
- *   bursts run with ZERO per-tap drawable allocations or Main-thread layout storms!
- * - Bounded-height [ScrollView] keeps every button (including EMERGENCY STOP and Exit) reachable on
- *   any phone height, font scale, or split-screen mode.
- * - Supports dynamic Left / Right edge anchoring via [setDockedRight] so popup pills and the control
- *   deck ALWAYS expand inward onto the screen — never clipped off-edge!
+ * Keeps ALL existing features while making the popup menu dramatically simpler & cleaner:
+ * - Tier 1 (Primary Deck): Stats, Scan, Ultra Turbo, Auto-Play | Overlay, Auto-Scan, Tools toggle
+ * - Tier 2 (Collapsible Tools Drawer, closed by default): Auto-Chain, Key Shot | X-Ray,
+ *   Wave Clear | 3-Step
+ * - Pinned bottom strip: Color | Ghost | Exit
  */
 @SuppressLint("ViewConstructor")
 class FloatingBubbleView(
@@ -68,6 +66,7 @@ class FloatingBubbleView(
     }
 
     private var expanded = false
+    private var toolsDrawerExpanded = false
     private var dockedRight = false
     private var autoScanOn: Boolean = false
     private var autoTapOn: Boolean = false
@@ -91,8 +90,9 @@ class FloatingBubbleView(
     private val panelContainer: LinearLayout
     private val panelScrollView: ScrollView
     private val panelContent: LinearLayout
+    private val toolsDrawerContainer: LinearLayout
 
-    // Reusable cached drawables (ZERO GC allocation during 20ms bursts!)
+    // Reusable cached drawables (zero GC allocation during rapid bursts)
     private val orbBgDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
     private val orbDotDrawable = GradientDrawable().apply { shape = GradientDrawable.OVAL }
     private val panelBgDrawable = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE }
@@ -101,10 +101,11 @@ class FloatingBubbleView(
     private val statsHeader: TextView
     private val btnScan: HudButtonRow
     private val btnTurbo: HudButtonRow
-    private val btnAutoChain: HudButtonRow
+    private val btnAutoPlay: HudButtonRow
     private val btnOverlayToggle: HudButtonRow
     private val btnAutoScan: HudButtonRow
-    private val btnAutoPlay: HudButtonRow
+    private val btnToolsToggle: HudButtonRow
+    private val btnAutoChain: HudButtonRow
     private val btnKeySniper: HudButtonRow
     private val btnXray: HudButtonRow
     private val btnWaveClear: HudButtonRow
@@ -131,7 +132,7 @@ class FloatingBubbleView(
         orientation = VERTICAL
         gravity = Gravity.START
 
-        // 1. Sleek docked corner orb with custom-drawn Canvas symbol
+        // 1. Sleek corner orb with custom-drawn Canvas vector symbol
         val orbSize = dp(52)
         bubbleOrb = FrameLayout(context).apply {
             layoutParams = LayoutParams(orbSize, orbSize)
@@ -159,10 +160,10 @@ class FloatingBubbleView(
         bubbleOrb.addView(orbSymbol)
         bubbleOrb.addView(orbStatusDot)
 
-        // Prominent 1-tap RED Emergency Stop pill beside the orb whenever Turbo or Auto-Play is active
+        // Prominent 1-tap RED Emergency Stop pill beside the orb whenever active
         emergencyStopPill = createButtonRow(
             iconSizeDp = 14,
-            textSizeSp = 12.2f,
+            textSizeSp = 12f,
             minHeightDp = 44,
             horizontalPaddingDp = 12,
             fullWidth = false
@@ -171,7 +172,6 @@ class FloatingBubbleView(
             container.contentDescription = "Emergency Stop Ultra Turbo and Auto-Play Immediately"
             container.layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(44)).apply {
                 marginStart = dp(6)
-                marginEnd = dp(0)
                 gravity = Gravity.CENTER_VERTICAL
             }
             container.visibility = GONE
@@ -186,10 +186,10 @@ class FloatingBubbleView(
             }
         }
 
-        // Sleek compact Live ETA Timer pill right beside the Emergency Stop popup!
+        // Compact Live ETA Timer pill right beside the Emergency Stop popup
         etaTimerPill = createButtonRow(
             iconSizeDp = 13,
-            textSizeSp = 11.8f,
+            textSizeSp = 11.6f,
             minHeightDp = 40,
             horizontalPaddingDp = 9,
             fullWidth = false
@@ -199,7 +199,6 @@ class FloatingBubbleView(
             container.contentDescription = "Estimated Time Remaining"
             container.layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(40)).apply {
                 marginStart = dp(5)
-                marginEnd = dp(0)
                 gravity = Gravity.CENTER_VERTICAL
             }
             container.visibility = GONE
@@ -214,14 +213,14 @@ class FloatingBubbleView(
             addView(etaTimerPill.container)
         }
 
-        // 2. Clean Compact Dark-Glass Control Deck with ScrollView (NEVER clips off-screen!)
+        // 2. Clean 2-Tier Dark-Glass Control Deck
         panelBgDrawable.cornerRadius = dp(18).toFloat()
         panelBgDrawable.setColor(Color.argb(244, 11, 16, 26))
 
         panelContainer = LinearLayout(context).apply {
             orientation = VERTICAL
             background = panelBgDrawable
-            setPadding(dp(9), dp(9), dp(9), dp(9))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
             layoutParams = LayoutParams(dp(236), LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(8)
             }
@@ -264,13 +263,13 @@ class FloatingBubbleView(
         }
         panelContainer.addView(panelScrollView)
 
-        btnScan = createButtonRow(iconSizeDp = 15, textSizeSp = 12.2f, minHeightDp = 40).apply {
+        // Tier 1: Primary Essentials (compact, clean, unobstructed!)
+        btnScan = createButtonRow(iconSizeDp = 15, textSizeSp = 12.2f, minHeightDp = 42).apply {
             container.setOnClickListener { onScanClick() }
         }
         panelContent.addView(btnScan.container)
 
-        // ULTRA TURBO Toggle: 1-tap turns ON Ultra Turbo + Auto-Scan + Auto-Play; 2nd tap stops in 0ms
-        btnTurbo = createButtonRow(iconSizeDp = 16, textSizeSp = 12.5f, minHeightDp = 42).apply {
+        btnTurbo = createButtonRow(iconSizeDp = 16, textSizeSp = 12.4f, minHeightDp = 42).apply {
             container.setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -283,38 +282,26 @@ class FloatingBubbleView(
                         }
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (!turboOn) {
-                            v.performClick()
-                        }
+                        if (!turboOn) v.performClick()
                         true
                     }
                     else -> false
                 }
             }
             container.setOnClickListener {
-                if (!turboOn) {
-                    onToggleTurboClick()
-                }
+                if (!turboOn) onToggleTurboClick()
             }
         }
         panelContent.addView(btnTurbo.container)
 
-        btnAutoChain = createButtonRow(iconSizeDp = 14, textSizeSp = 12f, minHeightDp = 38).apply {
-            container.setOnClickListener { onToggleAutoChainClick() }
-        }
-        panelContent.addView(btnAutoChain.container)
-
-        btnOverlayToggle = createButtonRow(iconSizeDp = 15, textSizeSp = 12f, minHeightDp = 38).apply {
-            container.setOnClickListener { onToggleOverlayClick() }
-        }
-        panelContent.addView(btnOverlayToggle.container)
-
-        btnAutoScan = createButtonRow(iconSizeDp = 15, textSizeSp = 12f, minHeightDp = 38).apply {
-            container.setOnClickListener { onToggleAutoScanClick() }
-        }
-        panelContent.addView(btnAutoScan.container)
-
-        btnAutoPlay = createButtonRow(iconSizeDp = 15, textSizeSp = 12f, minHeightDp = 38).apply {
+        // Compact 2-col row: Auto-Play | Overlay
+        btnAutoPlay = createButtonRow(
+            iconSizeDp = 14,
+            textSizeSp = 11.4f,
+            minHeightDp = 38,
+            horizontalPaddingDp = 6,
+            fullWidth = false
+        ).apply {
             container.setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -327,26 +314,85 @@ class FloatingBubbleView(
                         }
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (!autoTapOn) {
-                            v.performClick()
-                        }
+                        if (!autoTapOn) v.performClick()
                         true
                     }
                     else -> false
                 }
             }
             container.setOnClickListener {
-                if (!autoTapOn) {
-                    onToggleAutoTapClick()
+                if (!autoTapOn) onToggleAutoTapClick()
+            }
+        }
+        btnOverlayToggle = createButtonRow(
+            iconSizeDp = 14,
+            textSizeSp = 11.4f,
+            minHeightDp = 38,
+            horizontalPaddingDp = 6,
+            fullWidth = false
+        ).apply {
+            container.setOnClickListener { onToggleOverlayClick() }
+        }
+        val corePairRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(5)
+            }
+            addView(
+                btnAutoPlay.container,
+                LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(3) }
+            )
+            addView(
+                btnOverlayToggle.container,
+                LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(3) }
+            )
+        }
+        panelContent.addView(corePairRow)
+
+        btnAutoScan = createButtonRow(iconSizeDp = 14, textSizeSp = 11.8f, minHeightDp = 38).apply {
+            container.setOnClickListener { onToggleAutoScanClick() }
+        }
+        panelContent.addView(btnAutoScan.container)
+
+        // In-menu Emergency STOP button (appears only when active)
+        btnEmergencyStopPanel = createButtonRow(iconSizeDp = 14, textSizeSp = 12f, minHeightDp = 40).apply {
+            container.visibility = GONE
+            container.setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    ArrowAutoTapService.disarmImmediately()
+                    onEmergencyStopClick()
+                    true
+                } else {
+                    true
                 }
             }
         }
-        panelContent.addView(btnAutoPlay.container)
+        panelContent.addView(btnEmergencyStopPanel.container)
 
-        // Pro Tools Row 1: Key Shot | X-Ray
+        // Tier 2: Collapsible Tools Drawer Toggle (keeps popup super clean by default!)
+        btnToolsToggle = createButtonRow(iconSizeDp = 14, textSizeSp = 11.6f, minHeightDp = 36).apply {
+            container.setOnClickListener {
+                toolsDrawerExpanded = !toolsDrawerExpanded
+                toolsDrawerContainer.visibility = if (toolsDrawerExpanded) VISIBLE else GONE
+                applyVisualState()
+            }
+        }
+        panelContent.addView(btnToolsToggle.container)
+
+        toolsDrawerContainer = LinearLayout(context).apply {
+            orientation = VERTICAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            visibility = GONE
+        }
+
+        btnAutoChain = createButtonRow(iconSizeDp = 14, textSizeSp = 11.8f, minHeightDp = 38).apply {
+            container.setOnClickListener { onToggleAutoChainClick() }
+        }
+        toolsDrawerContainer.addView(btnAutoChain.container)
+
         btnKeySniper = createButtonRow(
             iconSizeDp = 14,
-            textSizeSp = 11.4f,
+            textSizeSp = 11.2f,
             minHeightDp = 38,
             horizontalPaddingDp = 6,
             fullWidth = false
@@ -355,7 +401,7 @@ class FloatingBubbleView(
         }
         btnXray = createButtonRow(
             iconSizeDp = 14,
-            textSizeSp = 11.4f,
+            textSizeSp = 11.2f,
             minHeightDp = 38,
             horizontalPaddingDp = 6,
             fullWidth = false
@@ -376,12 +422,11 @@ class FloatingBubbleView(
                 LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(3) }
             )
         }
-        panelContent.addView(proToolsRow)
+        toolsDrawerContainer.addView(proToolsRow)
 
-        // Pro Tools Row 2: Wave Clear | 3-Step
         btnWaveClear = createButtonRow(
             iconSizeDp = 14,
-            textSizeSp = 11.4f,
+            textSizeSp = 11.2f,
             minHeightDp = 38,
             horizontalPaddingDp = 6,
             fullWidth = false
@@ -390,7 +435,7 @@ class FloatingBubbleView(
         }
         btnChainPreview = createButtonRow(
             iconSizeDp = 14,
-            textSizeSp = 11.4f,
+            textSizeSp = 11.2f,
             minHeightDp = 38,
             horizontalPaddingDp = 6,
             fullWidth = false
@@ -400,7 +445,7 @@ class FloatingBubbleView(
         val specialToolsRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(5)
+                bottomMargin = dp(4)
             }
             addView(
                 btnWaveClear.container,
@@ -411,24 +456,10 @@ class FloatingBubbleView(
                 LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(3) }
             )
         }
-        panelContent.addView(specialToolsRow)
+        toolsDrawerContainer.addView(specialToolsRow)
+        panelContent.addView(toolsDrawerContainer)
 
-        // In-menu Emergency STOP button (visible whenever Ultra Turbo or Auto-Play is active)
-        btnEmergencyStopPanel = createButtonRow(iconSizeDp = 14, textSizeSp = 12f, minHeightDp = 40).apply {
-            container.visibility = GONE
-            container.setOnTouchListener { _, event ->
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                    ArrowAutoTapService.disarmImmediately()
-                    onEmergencyStopClick()
-                    true
-                } else {
-                    true
-                }
-            }
-        }
-        panelContent.addView(btnEmergencyStopPanel.container)
-
-        // Bottom 3-button utility row: Color | Ghost | Exit (pinned outside scroll so always visible!)
+        // Pinned Bottom Utility Row: Color | Ghost | Exit
         btnColor = createButtonRow(
             iconSizeDp = 13,
             textSizeSp = 11.2f,
@@ -462,7 +493,7 @@ class FloatingBubbleView(
         val bottomRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(5)
+                topMargin = dp(6)
             }
             addView(
                 btnColor.container,
@@ -489,10 +520,6 @@ class FloatingBubbleView(
         applyVisualState()
     }
 
-    /**
-     * Reorders the header row so the popup Stop pill and ETA timer ALWAYS expand inward
-     * toward the center of the screen whether docked on the Left or Right edge!
-     */
     fun setDockedRight(right: Boolean) {
         if (dockedRight == right) return
         dockedRight = right
@@ -547,7 +574,7 @@ class FloatingBubbleView(
         val iconView = HudSymbolView(context).apply {
             val px = dp(iconSizeDp)
             layoutParams = LayoutParams(px, px).apply {
-                marginEnd = dp(6)
+                marginEnd = dp(5)
             }
         }
         val textView = TextView(context).apply {
@@ -661,10 +688,6 @@ class FloatingBubbleView(
         applyVisualState()
     }
 
-    /**
-     * Zero-allocation ultra-fast update during 20ms Ultra Turbo bursts:
-     * updates ONLY the counter header text and ETA pill text — ZERO drawable allocations, ZERO relayout!
-     */
     fun updateCountsOnly(safeArrowCount: Int, totalRemainingCount: Int, liveEta: String?) {
         safeCount = safeArrowCount
         remainingCount = totalRemainingCount
@@ -689,9 +712,6 @@ class FloatingBubbleView(
         }
     }
 
-    /**
-     * Zero-allocation fast update for the 200ms smooth ETA countdown pill beside STOP ULTRA.
-     */
     fun updateEtaOnly(liveEta: String?) {
         etaText = liveEta
         val anyBotRunning = turboOn || autoTapOn || standbyNextLevel
@@ -712,12 +732,12 @@ class FloatingBubbleView(
         return when {
             overlayPaused && isHi -> "OVERLAY BAND HAI"
             overlayPaused -> "OVERLAY OFF"
-            standbyNextLevel -> "AUTO-CHAIN | WAITING NEXT LVL"
+            standbyNextLevel -> "AUTO-CHAIN | NEXT LVL"
             turboOn && remainingCount > 0 -> {
                 val etaSuffix = etaText?.let { " | $it" }.orEmpty()
-                "ULTRA 20ms | $safeCount/$remainingCount$etaSuffix"
+                "TURBO | $safeCount/$remainingCount$etaSuffix"
             }
-            turboOn -> "ULTRA TURBO 20ms"
+            turboOn -> "ULTRA TURBO ACTIVE"
             autoTapOn && remainingCount > 0 -> "AUTO-PLAY | $safeCount/$remainingCount"
             autoTapOn -> "AUTO-PLAY ACTIVE"
             remainingCount > 0 && isHi -> "$safeCount Safe  |  $remainingCount Baaki"
@@ -728,7 +748,10 @@ class FloatingBubbleView(
     }
 
     private fun applyVisualState() {
-        val accent = currentSettings.activeHighlightColorInt
+        val accent = NeonGlowPalette.derive(
+            currentSettings.activeHighlightColorInt,
+            currentSettings.glowIntensity
+        ).midNeonArgb
         val isHi = currentSettings.language == AppLanguage.HINGLISH
         val amber = Color.rgb(245, 158, 11)
         val greenBright = Color.rgb(34, 197, 94)
@@ -744,7 +767,6 @@ class FloatingBubbleView(
             else -> accent
         }
 
-        // Stealth Mini-Orb: shrink to unobtrusive translucent 38dp badge when collapsed
         val stealthCompact = currentSettings.stealthMiniOrbEnabled && !expanded
         val targetOrbPx = dp(if (stealthCompact) 38 else 52)
         val targetIconPx = dp(if (stealthCompact) 18 else 24)
@@ -788,7 +810,6 @@ class FloatingBubbleView(
             orbDotDrawable.setStroke(dp(1), Color.rgb(11, 15, 23))
         }
 
-        // Prominent 1-tap RED Emergency Stop pill beside the orb whenever Ultra Turbo or Auto-Play is active
         val showStopPill = anyBotRunning && !expanded
         if (emergencyStopPill.container.visibility != (if (showStopPill) VISIBLE else GONE)) {
             emergencyStopPill.container.visibility = if (showStopPill) VISIBLE else GONE
@@ -804,7 +825,6 @@ class FloatingBubbleView(
             strokeWidthDp = 2
         )
 
-        // Sleek compact Live ETA Timer pill right beside the Emergency Stop popup!
         val showEta = anyBotRunning && !expanded && !etaText.isNullOrBlank()
         if (etaTimerPill.container.visibility != (if (showEta) VISIBLE else GONE)) {
             etaTimerPill.container.visibility = if (showEta) VISIBLE else GONE
@@ -823,7 +843,7 @@ class FloatingBubbleView(
             )
         }
 
-        val panelBorderColor = withAlpha(if (anyBotRunning) greenBright else accent, 140)
+        val panelBorderColor = withAlpha(if (anyBotRunning) greenBright else accent, 150)
         if (lastPanelBorderColor != panelBorderColor) {
             lastPanelBorderColor = panelBorderColor
             panelBgDrawable.setStroke(dp(1), panelBorderColor)
@@ -844,7 +864,7 @@ class FloatingBubbleView(
             statsBgDrawable.setColor(withAlpha(headerColor, 34))
         }
 
-        val offGrayBg = Color.rgb(71, 85, 105)
+        val offGrayBg = Color.rgb(51, 65, 85)
         val offGrayText = Color.rgb(226, 232, 240)
         val offGrayBorder = Color.rgb(100, 116, 139)
 
@@ -868,31 +888,26 @@ class FloatingBubbleView(
         styleButtonRow(
             row = btnTurbo,
             symbol = Symbol.TURBO_BOLT,
-            text = if (turboOn) "ULTRA TURBO: ON" else "ULTRA TURBO: OFF",
+            text = if (turboOn) "ULTRA TURBO: ON" else "ULTRA TURBO",
             bg = if (turboOn) onGreenBg else offGrayBg,
             fg = if (turboOn) onGreenText else offGrayText,
             border = if (turboOn) onGreenBorder else offGrayBorder
         )
 
         styleButtonRow(
-            row = btnAutoChain,
-            symbol = Symbol.CHAIN_LINK,
-            text = if (autoChainOn) "Auto-Chain: ON" else "Auto-Chain: OFF",
-            bg = if (autoChainOn) onGreenBg else offGrayBg,
-            fg = if (autoChainOn) onGreenText else offGrayText,
-            border = if (autoChainOn) onGreenBorder else offGrayBorder
+            row = btnAutoPlay,
+            symbol = Symbol.AUTO_PLAY,
+            text = if (autoTapOn) "Auto: ON" else "Auto-Play",
+            bg = if (autoTapOn) onGreenBg else offGrayBg,
+            fg = if (autoTapOn) onGreenText else offGrayText,
+            border = if (autoTapOn) onGreenBorder else offGrayBorder
         )
 
         val overlayIsOn = !overlayPaused
         styleButtonRow(
             row = btnOverlayToggle,
             symbol = if (overlayIsOn) Symbol.EYE_ON else Symbol.EYE_OFF,
-            text = when {
-                overlayIsOn && isHi -> "Overlay: ON"
-                overlayIsOn -> "Safe Overlay: ON"
-                isHi -> "Overlay: OFF"
-                else -> "Safe Overlay: OFF"
-            },
+            text = if (overlayIsOn) "Glow: ON" else "Glow: OFF",
             bg = if (overlayIsOn) onGreenBg else offGrayBg,
             fg = if (overlayIsOn) onGreenText else offGrayText,
             border = if (overlayIsOn) onGreenBorder else offGrayBorder
@@ -907,13 +922,46 @@ class FloatingBubbleView(
             border = if (autoScanOn) onGreenBorder else offGrayBorder
         )
 
+        val showStopPanel = anyBotRunning
+        if (btnEmergencyStopPanel.container.visibility != (if (showStopPanel) VISIBLE else GONE)) {
+            btnEmergencyStopPanel.container.visibility = if (showStopPanel) VISIBLE else GONE
+        }
         styleButtonRow(
-            row = btnAutoPlay,
-            symbol = Symbol.AUTO_PLAY,
-            text = if (autoTapOn) "Auto-Play: ON" else "Auto-Play: OFF",
-            bg = if (autoTapOn) onGreenBg else offGrayBg,
-            fg = if (autoTapOn) onGreenText else offGrayText,
-            border = if (autoTapOn) onGreenBorder else offGrayBorder
+            row = btnEmergencyStopPanel,
+            symbol = Symbol.EMERGENCY_STOP,
+            text = "EMERGENCY STOP",
+            bg = redBright,
+            fg = Color.WHITE,
+            border = Color.rgb(254, 202, 202)
+        )
+
+        val xrayOn = currentSettings.showExitPaths || currentSettings.showBlockedOutlines
+        val activeExtrasCount = (if (autoChainOn) 1 else 0) +
+            (if (xrayOn) 1 else 0) +
+            (if (chainPreviewOn) 1 else 0)
+        val toolsText = when {
+            toolsDrawerExpanded && isHi -> "Tools Chhupao"
+            toolsDrawerExpanded -> "Hide Tools"
+            activeExtrasCount > 0 -> "More Tools ($activeExtrasCount ON)"
+            else -> "More Tools"
+        }
+        styleButtonRow(
+            row = btnToolsToggle,
+            symbol = if (toolsDrawerExpanded) Symbol.CHEVRON_UP else Symbol.CHEVRON_DOWN,
+            text = toolsText,
+            bg = Color.argb(180, 30, 41, 59),
+            fg = if (activeExtrasCount > 0) accent else Color.rgb(203, 213, 225),
+            border = if (activeExtrasCount > 0) withAlpha(accent, 140) else Color.rgb(71, 85, 105)
+        )
+
+        // Tools drawer items
+        styleButtonRow(
+            row = btnAutoChain,
+            symbol = Symbol.CHAIN_LINK,
+            text = if (autoChainOn) "Auto-Chain: ON" else "Auto-Chain: OFF",
+            bg = if (autoChainOn) onGreenBg else offGrayBg,
+            fg = if (autoChainOn) onGreenText else offGrayText,
+            border = if (autoChainOn) onGreenBorder else offGrayBorder
         )
 
         styleButtonRow(
@@ -925,11 +973,10 @@ class FloatingBubbleView(
             border = Color.argb(180, 245, 158, 11)
         )
 
-        val xrayOn = currentSettings.showExitPaths || currentSettings.showBlockedOutlines
         styleButtonRow(
             row = btnXray,
             symbol = Symbol.XRAY_BEAM,
-            text = if (xrayOn) "X-Ray: ON" else "X-Ray: OFF",
+            text = if (xrayOn) "X-Ray: ON" else "X-Ray",
             bg = if (xrayOn) onGreenBg else offGrayBg,
             fg = if (xrayOn) onGreenText else offGrayText,
             border = if (xrayOn) onGreenBorder else offGrayBorder
@@ -947,23 +994,10 @@ class FloatingBubbleView(
         styleButtonRow(
             row = btnChainPreview,
             symbol = Symbol.CHAIN_STEPS,
-            text = if (chainPreviewOn) "3-Step: ON" else "3-Step: OFF",
+            text = if (chainPreviewOn) "3-Step: ON" else "3-Step",
             bg = if (chainPreviewOn) onGreenBg else offGrayBg,
             fg = if (chainPreviewOn) onGreenText else offGrayText,
             border = if (chainPreviewOn) onGreenBorder else offGrayBorder
-        )
-
-        val showStopPanel = anyBotRunning
-        if (btnEmergencyStopPanel.container.visibility != (if (showStopPanel) VISIBLE else GONE)) {
-            btnEmergencyStopPanel.container.visibility = if (showStopPanel) VISIBLE else GONE
-        }
-        styleButtonRow(
-            row = btnEmergencyStopPanel,
-            symbol = Symbol.EMERGENCY_STOP,
-            text = "EMERGENCY STOP",
-            bg = redBright,
-            fg = Color.WHITE,
-            border = Color.rgb(254, 202, 202)
         )
 
         styleButtonRow(

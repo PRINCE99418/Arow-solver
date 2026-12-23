@@ -215,6 +215,7 @@ private fun ArrowGuideRoot(
                     onHapticFeedbackChange = viewModel::setHapticFeedbackEnabled,
                     onStealthMiniOrbChange = viewModel::setStealthMiniOrbEnabled,
                     onDarkThemeChange = viewModel::setDarkTheme,
+                    onOverlayOffsetChange = viewModel::setOverlayOffset,
                     onBack = { navController.popBackStack() }
                 )
             }

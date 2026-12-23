@@ -32,7 +32,9 @@ class HudSymbolView(context: Context) : View(context) {
         XRAY_BEAM,
         WAVE_BURST,
         CHAIN_STEPS,
-        GHOST_ORB
+        GHOST_ORB,
+        CHEVRON_DOWN,
+        CHEVRON_UP
     }
 
     private var symbol: Symbol = Symbol.ARROW_GUIDE
@@ -268,6 +270,20 @@ class HudSymbolView(context: Context) : View(context) {
                 canvas.drawArc(rectF, 155f, 65f, false, strokePaint)
                 canvas.drawArc(rectF, 245f, 65f, false, strokePaint)
                 canvas.drawCircle(cx, cy, r * 0.22f, fillPaint)
+            }
+
+            Symbol.CHEVRON_DOWN -> {
+                path.moveTo(cx - r * 0.72f, cy - r * 0.28f)
+                path.lineTo(cx, cy + r * 0.44f)
+                path.lineTo(cx + r * 0.72f, cy - r * 0.28f)
+                canvas.drawPath(path, strokePaint)
+            }
+
+            Symbol.CHEVRON_UP -> {
+                path.moveTo(cx - r * 0.72f, cy + r * 0.28f)
+                path.lineTo(cx, cy - r * 0.44f)
+                path.lineTo(cx + r * 0.72f, cy + r * 0.28f)
+                canvas.drawPath(path, strokePaint)
             }
         }
     }

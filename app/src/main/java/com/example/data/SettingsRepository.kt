@@ -41,6 +41,8 @@ class SettingsRepository(private val context: Context) {
         val STAT_BEST_CLEAR_MS = longPreferencesKey("stat_best_clear_ms")
         val STAT_LAST_CLEAR_MS = longPreferencesKey("stat_last_clear_ms")
         val STAT_PEAK_APS = floatPreferencesKey("stat_peak_aps")
+        val OVERLAY_OFFSET_X = intPreferencesKey("overlay_offset_x_px")
+        val OVERLAY_OFFSET_Y = intPreferencesKey("overlay_offset_y_px")
     }
 
     val settings: Flow<AppSettings> = context.arrowGuideDataStore.data.map { prefs ->
@@ -73,7 +75,9 @@ class SettingsRepository(private val context: Context) {
             hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
             stealthMiniOrbEnabled = prefs[Keys.STEALTH_MINI_ORB] ?: false,
             darkTheme = prefs[Keys.DARK_THEME] ?: true,
-            hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false
+            hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false,
+            overlayOffsetXPx = (prefs[Keys.OVERLAY_OFFSET_X] ?: 0).coerceIn(-24, 24),
+            overlayOffsetYPx = (prefs[Keys.OVERLAY_OFFSET_Y] ?: 0).coerceIn(-24, 24)
         )
     }
 
@@ -235,5 +239,12 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
         context.arrowGuideDataStore.edit { it[Keys.ONBOARDING_DONE] = completed }
+    }
+
+    suspend fun setOverlayOffset(offsetX: Int, offsetY: Int) {
+        context.arrowGuideDataStore.edit {
+            it[Keys.OVERLAY_OFFSET_X] = offsetX.coerceIn(-24, 24)
+            it[Keys.OVERLAY_OFFSET_Y] = offsetY.coerceIn(-24, 24)
+        }
     }
 }

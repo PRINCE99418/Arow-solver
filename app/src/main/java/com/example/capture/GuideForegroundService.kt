@@ -66,11 +66,11 @@ class GuideForegroundService : Service() {
         private const val NOTIFICATION_ID = 4107
         private const val MAX_TAPS_PER_VERIFIED_WAVE = 16
         private const val MAX_TAPS_PER_ULTRA_WAVE = 48
-        private const val ULTRA_TURBO_TAP_DURATION_MS = 10L
-        private const val ULTRA_TURBO_TAP_DELAY_MS = 8L
-        private const val ULTRA_TURBO_CONFIRM_POLL_MS = 10L
-        private const val ULTRA_TURBO_CONFIRM_MAX_POLLS = 18
-        private const val ULTRA_TURBO_RESYNC_EVERY_N_WAVES = 12
+        private const val ULTRA_TURBO_TAP_DURATION_MS = 22L
+        private const val ULTRA_TURBO_TAP_DELAY_MS = 18L
+        private const val ULTRA_TURBO_CONFIRM_POLL_MS = 16L
+        private const val ULTRA_TURBO_CONFIRM_MAX_POLLS = 20
+        private const val ULTRA_TURBO_RESYNC_EVERY_N_WAVES = 8
 
         const val ACTION_START = "com.example.action.START_GUIDE"
         const val ACTION_STOP = "com.example.action.STOP_GUIDE"
@@ -351,9 +351,7 @@ class GuideForegroundService : Service() {
         app.runtimeStore.setStandbyNextLevel(false)
         app.runtimeStore.setAutoScanEnabled(true)
         app.runtimeStore.setAutoTapEnabled(true)
-        app.runtimeStore.setLiveEtaLabel(
-            if (app.runtimeStore.state.value.lastDetectedBoard != null) "GO..." else "SCAN..."
-        )
+        app.runtimeStore.setLiveEtaLabel("SCAN...")
         ArrowAutoTapService.armTaps()
         syncShakeListenerState()
         haptics.pulseAction(currentSettings.hapticFeedbackEnabled)
@@ -410,14 +408,13 @@ class GuideForegroundService : Service() {
                 overlayController.setOverlayPaused(false)
             }
 
-            if (app.runtimeStore.state.value.lastDetectedBoard == null) {
-                performCleanFullScan(
-                    isAutoScan = true,
-                    collapseMenuIfOpen = true,
-                    waitForMotionSettle = true,
-                    fastMode = true
-                )
-            }
+            // Always run a fresh fast scan before Key Shot taps.
+            performCleanFullScan(
+                isAutoScan = true,
+                collapseMenuIfOpen = true,
+                waitForMotionSettle = true,
+                fastMode = true
+            )
 
             val board = app.runtimeStore.state.value.lastDetectedBoard
             val solution = app.runtimeStore.state.value.lastSolveResult
@@ -547,14 +544,13 @@ class GuideForegroundService : Service() {
                 overlayController.setOverlayPaused(false)
             }
 
-            if (app.runtimeStore.state.value.lastDetectedBoard == null) {
-                performCleanFullScan(
-                    isAutoScan = true,
-                    collapseMenuIfOpen = true,
-                    waitForMotionSettle = true,
-                    fastMode = true
-                )
-            }
+            // Always run a fresh fast scan before Wave Clear taps.
+            performCleanFullScan(
+                isAutoScan = true,
+                collapseMenuIfOpen = true,
+                waitForMotionSettle = true,
+                fastMode = true
+            )
 
             val board = app.runtimeStore.state.value.lastDetectedBoard
             val solution = app.runtimeStore.state.value.lastSolveResult
@@ -941,9 +937,7 @@ class GuideForegroundService : Service() {
         app.runtimeStore.setTurboModeEnabled(false)
         app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
         app.runtimeStore.setAutoTapEnabled(true)
-        app.runtimeStore.setLiveEtaLabel(
-            if (app.runtimeStore.state.value.lastDetectedBoard != null) "GO..." else "SCAN..."
-        )
+        app.runtimeStore.setLiveEtaLabel("SCAN...")
         ArrowAutoTapService.armTaps()
         syncShakeListenerState()
         haptics.pulseAction(currentSettings.hapticFeedbackEnabled)
@@ -977,9 +971,8 @@ class GuideForegroundService : Service() {
     private fun startTurboSafeClearLoop() {
         autoTapJob?.cancel()
         autoTapJob = serviceScope.launch {
-            // 0ms sudden start! Reuse already-scanned visible board (live pre-tap ink check guards every tap!).
-            val existingBoard = app.runtimeStore.state.value.lastDetectedBoard
-            var needsFullCleanScan = (existingBoard == null || existingBoard.board.arrows.isEmpty())
+            // Always run a fresh fast scan before Ultra Turbo taps (never reuse stale board coordinates!).
+            var needsFullCleanScan = true
             var wavesSinceCleanScan = 0
             var previousCleanArrowCount = Int.MAX_VALUE
             var stagnantCleanScans = 0
@@ -1072,7 +1065,7 @@ class GuideForegroundService : Service() {
                     val countNow = scannedBoard.board.arrows.size
                     if (countNow >= previousCleanArrowCount) {
                         stagnantCleanScans++
-                        if (stagnantCleanScans >= 2) {
+                        if (stagnantCleanScans >= 3) {
                             emergencyStopAllAutomation(
                                 hinglishToast = "Safety Guard: board change nahi hua, Ultra Turbo roka gaya.",
                                 englishToast = "Safety Guard: board unchanged, Ultra Turbo stopped safely."
@@ -1365,8 +1358,8 @@ class GuideForegroundService : Service() {
     private fun startWaveVerifiedSafeAutoTapLoop() {
         autoTapJob?.cancel()
         autoTapJob = serviceScope.launch {
-            val existingBoard = app.runtimeStore.state.value.lastDetectedBoard
-            var needsFullCleanScan = (existingBoard == null || existingBoard.board.arrows.isEmpty())
+            // Always start Auto-Play with a fresh fast scan so coordinates are 100% current.
+            var needsFullCleanScan = true
             var wavesSinceCleanScan = 0
             var previousWaveArrowCount = Int.MAX_VALUE
             var stagnantWaveCount = 0
@@ -1617,7 +1610,11 @@ class GuideForegroundService : Service() {
         expectedArrowColorArgb: Int,
         bgColorArgb: Int
     ): Boolean {
-        val overlayColor = currentSettings.activeHighlightColorInt
+        val neonMid = com.example.overlay.NeonGlowPalette.derive(
+            currentSettings.activeHighlightColorInt,
+            currentSettings.glowIntensity
+        ).midNeonArgb
+        val overlayColor = neonMid
         val alpha = ZeroFlickerTapTracker.PRIMARY_OVERLAY_ALPHA
         val inv = 1f - alpha
 

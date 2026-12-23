@@ -171,6 +171,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setDarkTheme(dark) }
     }
 
+    fun setOverlayOffset(offsetX: Int, offsetY: Int) {
+        viewModelScope.launch { settingsRepo.setOverlayOffset(offsetX, offsetY) }
+    }
+
     fun saveCalibrationAndRetest(profile: CalibrationProfile, onFinished: () -> Unit) {
         viewModelScope.launch {
             settingsRepo.saveCalibration(profile)
