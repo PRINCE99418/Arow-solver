@@ -352,35 +352,34 @@ class ScreenCaptureManager(
 
         // Barrier 1: Ensure SurfaceFlinger has composited and delivered the post-hide frame.
         if (hadVisibleOverlay) {
-            val baseWaitMs = if (fastMode) 10L else 18L
-            val maxWaitMs = if (fastMode) 55L else 105L
-            val pollMs = if (fastMode) 6L else 10L
+            val baseWaitMs = if (fastMode) 6L else 12L
+            val maxWaitMs = if (fastMode) 32L else 70L
+            val pollMs = if (fastMode) 4L else 8L
             val postHideDeadline = hideUptimeMs + maxWaitMs
             delay(baseWaitMs)
             while (SystemClock.uptimeMillis() < postHideDeadline) {
-                if (latestFrameUptimeMs >= hideUptimeMs + (if (fastMode) 8L else 14L) &&
+                if (latestFrameUptimeMs >= hideUptimeMs + (if (fastMode) 6L else 10L) &&
                     latestFrameSeq > seqAtHide
                 ) {
                     break
                 }
                 delay(pollMs)
             }
-            delay(if (fastMode) 4L else 8L)
-        } else {
-            delay(if (fastMode) 8L else 16L)
+        } else if (latestFrame == null) {
+            delay(if (fastMode) 20L else 40L)
         }
 
         if (latestFrame == null) {
-            delay(if (fastMode) 30L else 70L)
+            delay(if (fastMode) 25L else 60L)
             if (latestFrame == null) return false
         }
 
         if (!waitForMotionSettle) return true
 
-        // Barrier 2: Compare tiny sampled RGB grids (ZERO extra 10MB Bitmap copies!).
+        // Barrier 2: Compare tiny sampled RGB grids using row-batched reads (ZERO 10MB Bitmap copies!).
         val initialGrid = sampleBoardGridLocked(excludeRectBitmap)
         val maxSettleChecks = if (fastMode) 2 else 3
-        val settleStepMs = if (fastMode) 20L else 40L
+        val settleStepMs = if (fastMode) 12L else 28L
         if (initialGrid != null) {
             var prevGrid: IntArray = initialGrid
             for (check in 0 until maxSettleChecks) {

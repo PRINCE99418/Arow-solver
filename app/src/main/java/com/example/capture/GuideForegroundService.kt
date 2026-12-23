@@ -66,10 +66,10 @@ class GuideForegroundService : Service() {
         private const val NOTIFICATION_ID = 4107
         private const val MAX_TAPS_PER_VERIFIED_WAVE = 16
         private const val MAX_TAPS_PER_ULTRA_WAVE = 48
-        private const val ULTRA_TURBO_TAP_DURATION_MS = 8L
-        private const val ULTRA_TURBO_TAP_DELAY_MS = 6L
+        private const val ULTRA_TURBO_TAP_DURATION_MS = 10L
+        private const val ULTRA_TURBO_TAP_DELAY_MS = 8L
         private const val ULTRA_TURBO_CONFIRM_POLL_MS = 10L
-        private const val ULTRA_TURBO_CONFIRM_MAX_POLLS = 14
+        private const val ULTRA_TURBO_CONFIRM_MAX_POLLS = 18
         private const val ULTRA_TURBO_RESYNC_EVERY_N_WAVES = 12
 
         const val ACTION_START = "com.example.action.START_GUIDE"
@@ -345,24 +345,20 @@ class GuideForegroundService : Service() {
         autoTapJob?.cancel()
         autoTapJob = null
 
+        lastPhysicalUserTouchUptimeMs = 0L
         app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
         app.runtimeStore.setTurboModeEnabled(true)
         app.runtimeStore.setStandbyNextLevel(false)
         app.runtimeStore.setAutoScanEnabled(true)
         app.runtimeStore.setAutoTapEnabled(true)
-        app.runtimeStore.setLiveEtaLabel("SCAN...")
+        app.runtimeStore.setLiveEtaLabel(
+            if (app.runtimeStore.state.value.lastDetectedBoard != null) "GO..." else "SCAN..."
+        )
         ArrowAutoTapService.armTaps()
         syncShakeListenerState()
         haptics.pulseAction(currentSettings.hapticFeedbackEnabled)
         pushVisualStateToOverlay()
         startEtaCountdownTicker()
-
-        val shakeHintHi = if (currentSettings.shakeToStopEnabled) " ya phone shake karo." else "."
-        val shakeHintEn = if (currentSettings.shakeToStopEnabled) " or shake phone to stop." else "."
-        showToast(
-            hinglish = "ULTRA TURBO 20ms ON! Rokne ko STOP ULTRA dabao$shakeHintHi",
-            english = "ULTRA TURBO 20ms ON! Tap STOP ULTRA$shakeHintEn"
-        )
         startTurboSafeClearLoop()
     }
 
@@ -938,23 +934,21 @@ class GuideForegroundService : Service() {
             overlayController.setOverlayPaused(false)
         }
 
+        lastPhysicalUserTouchUptimeMs = 0L
         autoScanJob?.cancel()
         autoScanJob = null
         app.runtimeStore.setAutoScanEnabled(false)
         app.runtimeStore.setTurboModeEnabled(false)
         app.runtimeStore.setActiveMode(HighlightMode.SHOW_ALL_SAFE)
         app.runtimeStore.setAutoTapEnabled(true)
-        app.runtimeStore.setLiveEtaLabel("SCAN...")
+        app.runtimeStore.setLiveEtaLabel(
+            if (app.runtimeStore.state.value.lastDetectedBoard != null) "GO..." else "SCAN..."
+        )
         ArrowAutoTapService.armTaps()
         syncShakeListenerState()
         haptics.pulseAction(currentSettings.hapticFeedbackEnabled)
         pushVisualStateToOverlay()
         startEtaCountdownTicker()
-
-        showToast(
-            hinglish = "Auto-Play ON - rukne ke liye STOP ya phone shake karo.",
-            english = "Safe Auto-Play ON - tap STOP or shake phone anytime to stop."
-        )
         startWaveVerifiedSafeAutoTapLoop()
     }
 
@@ -983,9 +977,9 @@ class GuideForegroundService : Service() {
     private fun startTurboSafeClearLoop() {
         autoTapJob?.cancel()
         autoTapJob = serviceScope.launch {
-            delay(10L)
-
-            var needsFullCleanScan = true
+            // 0ms sudden start! Reuse already-scanned visible board (live pre-tap ink check guards every tap!).
+            val existingBoard = app.runtimeStore.state.value.lastDetectedBoard
+            var needsFullCleanScan = (existingBoard == null || existingBoard.board.arrows.isEmpty())
             var wavesSinceCleanScan = 0
             var previousCleanArrowCount = Int.MAX_VALUE
             var stagnantCleanScans = 0
@@ -1371,9 +1365,8 @@ class GuideForegroundService : Service() {
     private fun startWaveVerifiedSafeAutoTapLoop() {
         autoTapJob?.cancel()
         autoTapJob = serviceScope.launch {
-            delay(50L)
-
-            var needsFullCleanScan = true
+            val existingBoard = app.runtimeStore.state.value.lastDetectedBoard
+            var needsFullCleanScan = (existingBoard == null || existingBoard.board.arrows.isEmpty())
             var wavesSinceCleanScan = 0
             var previousWaveArrowCount = Int.MAX_VALUE
             var stagnantWaveCount = 0
@@ -1680,9 +1673,9 @@ class GuideForegroundService : Service() {
                 val distBlendBg = abs(r - blendedBgR) + abs(g - blendedBgG) + abs(b - blendedBgB)
                 val distEmpty = min(distRawBg, distBlendBg)
 
-                if (distPresent < distEmpty * 0.94f && distPresent < 190) {
+                if (distPresent < distEmpty * 0.85f && distPresent < 155) {
                     inkPixels++
-                    if (inkPixels >= 2) return@withLatestFrameLock true
+                    if (inkPixels >= 3) return@withLatestFrameLock true
                 }
             }
             false
@@ -1862,27 +1855,26 @@ class GuideForegroundService : Service() {
         try {
             val startTime = System.currentTimeMillis()
             captureManager.refreshDisplayMetrics(force = !isAutoScan)
-            if (collapseMenuIfOpen && overlayController.isMenuExpanded()) {
-                overlayController.collapseMenu()
-                delay(if (fastMode) 35L else 60L)
-            }
             if (!isAutoScan) {
                 app.runtimeStore.setScanning(true)
-                pushVisualStateToOverlay()
             }
+
+            val menuWasExpanded = collapseMenuIfOpen && overlayController.isMenuExpanded()
+            val hadVisibleHighlights = !app.runtimeStore.state.value.isOverlayPaused &&
+                overlayController.hasVisibleHighlights()
+            if (menuWasExpanded) {
+                overlayController.collapseMenu()
+            }
+            overlayController.setHighlightTemporarilyHiddenForCleanScan(true)
 
             val resolutionKey = "${captureManager.realWidthPx}x${captureManager.realHeightPx}"
             val calibration = app.settingsRepository.currentCalibration(resolutionKey)
-
-            val hadVisibleHighlights = !app.runtimeStore.state.value.isOverlayPaused &&
-                overlayController.hasVisibleHighlights()
             val liveHudRect = computeBubbleRectInt(captureManager.realWidthPx, captureManager.realHeightPx)
-            overlayController.setHighlightTemporarilyHiddenForCleanScan(true)
 
             var bitmap: android.graphics.Bitmap? = null
             val detection: DetectionOutcome = if (isAutoScan) {
                 val cropRes = captureManager.captureCleanSettledCropPixels(
-                    hadVisibleOverlay = hadVisibleHighlights,
+                    hadVisibleOverlay = hadVisibleHighlights || menuWasExpanded,
                     waitForMotionSettle = waitForMotionSettle,
                     fastMode = fastMode,
                     excludeRectBitmap = liveHudRect
@@ -1909,7 +1901,7 @@ class GuideForegroundService : Service() {
                 }
             } else {
                 bitmap = captureManager.captureCleanSettledFrame(
-                    hadVisibleOverlay = hadVisibleHighlights,
+                    hadVisibleOverlay = hadVisibleHighlights || menuWasExpanded,
                     waitForMotionSettle = waitForMotionSettle,
                     fastMode = fastMode,
                     excludeRectBitmap = liveHudRect
@@ -1972,9 +1964,6 @@ class GuideForegroundService : Service() {
 
                     when (solved) {
                         is SolveResult.Solved -> {
-                            if (!isAutoScan) {
-                                haptics.pulseAction(currentSettings.hapticFeedbackEnabled)
-                            }
                             app.runtimeStore.updateCaptureResult(
                                 bitmap = bitmap,
                                 detectedBoard = detectedBoard,
@@ -1982,6 +1971,11 @@ class GuideForegroundService : Service() {
                                 statusMessage = "Solved ${solved.orderedArrowIds.size} arrows (${solved.freeNow.size} free)",
                                 durationMs = durationMs
                             )
+                            // Sudden instant overlay draw BEFORE haptics / toast IPC!
+                            pushVisualStateToOverlay()
+                            if (!isAutoScan) {
+                                haptics.pulseAction(currentSettings.hapticFeedbackEnabled)
+                            }
                         }
 
                         is SolveResult.NoSolution -> {

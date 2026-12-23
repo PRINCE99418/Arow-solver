@@ -94,10 +94,11 @@ class SafeTapTargetSelector {
             Rect(it.left - 18, it.top - 18, it.right + 18, it.bottom + 18)
         }
 
-        val results = ArrayList<SafeTapTarget>(min(sortedCandidates.size, maxTargets))
+        val highClearance = ArrayList<SafeTapTarget>(min(sortedCandidates.size, maxTargets))
+        val tightFallback = ArrayList<SafeTapTarget>(4)
 
         for (arrowId in sortedCandidates) {
-            if (results.size >= maxTargets) break
+            if (highClearance.size >= maxTargets) break
             val visual = detectedBoard.visuals[arrowId] ?: continue
             val samples = visual.sampledCoreMaskIndices
             if (samples.isEmpty()) continue
@@ -116,8 +117,8 @@ class SafeTapTargetSelector {
                 if (maskIdx < 0 || maskIdx >= detectedBoard.compIdMask.size) continue
                 if (detectedBoard.compIdMask[maskIdx] != arrowId) continue
 
-                val mx = maskIdx % maskW
                 val my = maskIdx / maskW
+                val mx = maskIdx - my * maskW
 
                 val bmpX = crop.left + (mx + 0.5f) * maskToBmpX
                 val bmpY = crop.top + (my + 0.5f) * maskToBmpY
@@ -155,18 +156,22 @@ class SafeTapTargetSelector {
             }
 
             if (bestMaskX >= 0 && bestMaskY >= 0 && bestClearance >= 2) {
-                results.add(
-                    SafeTapTarget(
-                        arrowId = arrowId,
-                        screenX = bestScreenX,
-                        screenY = bestScreenY,
-                        maskClearancePx = bestClearance,
-                        unblockImpact = impactMap[arrowId] ?: 0
-                    )
+                val target = SafeTapTarget(
+                    arrowId = arrowId,
+                    screenX = bestScreenX,
+                    screenY = bestScreenY,
+                    maskClearancePx = bestClearance,
+                    unblockImpact = impactMap[arrowId] ?: 0
                 )
+                if (bestClearance >= 3) {
+                    highClearance.add(target)
+                } else {
+                    tightFallback.add(target)
+                }
             }
         }
-        return results
+        // Only fall back to tight (2px) targets when NO well-isolated (>=3px) safe arrow exists in this wave!
+        return if (highClearance.isNotEmpty()) highClearance else tightFallback
     }
 
     fun selectNextSafeTarget(

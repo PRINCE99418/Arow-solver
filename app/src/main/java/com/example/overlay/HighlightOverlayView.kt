@@ -420,8 +420,9 @@ class HighlightOverlayView(context: Context) : View(context) {
         h: Int,
         arrowPixels: IntArray,
         keepLut: BooleanArray,
-        uploadNow: Boolean
-    ) {
+        uploadNow: Boolean,
+        prepareNow: Boolean = true
+    ): Boolean {
         val total = w * h
         val lutLen = keepLut.size
         var minMx = w
@@ -451,8 +452,10 @@ class HighlightOverlayView(context: Context) : View(context) {
             val t = (minMy - 1).coerceIn(0, h - 1)
             val b = (maxMy + 1).coerceIn(0, h - 1)
             bmp.setPixels(buf, t * w + l, w, l, t, r - l + 1, b - t + 1)
-            bmp.prepareToDraw()
+            if (prepareNow) bmp.prepareToDraw()
+            return true
         }
+        return false
     }
 
     private fun paintSingleArrowPatch(
@@ -463,8 +466,9 @@ class HighlightOverlayView(context: Context) : View(context) {
         arrowPixels: IntArray,
         coreColor: Int,
         haloColor: Int,
-        uploadNow: Boolean
-    ) {
+        uploadNow: Boolean,
+        prepareNow: Boolean = true
+    ): Boolean {
         val total = w * h
         var minMx = w
         var maxMx = -1
@@ -499,8 +503,10 @@ class HighlightOverlayView(context: Context) : View(context) {
             val t = (minMy - 1).coerceIn(0, h - 1)
             val b = (maxMy + 1).coerceIn(0, h - 1)
             bmp.setPixels(buf, t * w + l, w, l, t, r - l + 1, b - t + 1)
-            bmp.prepareToDraw()
+            if (prepareNow) bmp.prepareToDraw()
+            return true
         }
+        return false
     }
 
     private fun clearOrphanHaloFast(
@@ -797,22 +803,27 @@ class HighlightOverlayView(context: Context) : View(context) {
             if (canIncrementalPatch) {
                 val (bmp, outPixels) = ensurePrimaryBitmapAndBuffer(w, h, clearExisting = false)
                 ensurePrimaryLut(primaryIds)
+                var uploadedAny = false
 
                 // Remove arrows no longer in primaryIds (per-arrow tiny patch upload!)
                 val iter = renderedPrimaryIndices.entries.iterator()
                 while (iter.hasNext()) {
                     val entry = iter.next()
                     if (entry.key !in primaryIds) {
-                        eraseSingleArrowPatch(
-                            bmp = bmp,
-                            buf = outPixels,
-                            mask = mask,
-                            w = w,
-                            h = h,
-                            arrowPixels = entry.value,
-                            keepLut = primaryLut,
-                            uploadNow = true
-                        )
+                        if (eraseSingleArrowPatch(
+                                bmp = bmp,
+                                buf = outPixels,
+                                mask = mask,
+                                w = w,
+                                h = h,
+                                arrowPixels = entry.value,
+                                keepLut = primaryLut,
+                                uploadNow = true,
+                                prepareNow = false
+                            )
+                        ) {
+                            uploadedAny = true
+                        }
                         iter.remove()
                     }
                 }
@@ -821,19 +832,24 @@ class HighlightOverlayView(context: Context) : View(context) {
                     val pix = board.visuals[id]?.maskPixelIndices ?: continue
                     val prev = renderedPrimaryIndices[id]
                     if (prev !== pix) {
-                        paintSingleArrowPatch(
-                            bmp = bmp,
-                            buf = outPixels,
-                            w = w,
-                            h = h,
-                            arrowPixels = pix,
-                            coreColor = coreColor,
-                            haloColor = haloColor,
-                            uploadNow = true
-                        )
+                        if (paintSingleArrowPatch(
+                                bmp = bmp,
+                                buf = outPixels,
+                                w = w,
+                                h = h,
+                                arrowPixels = pix,
+                                coreColor = coreColor,
+                                haloColor = haloColor,
+                                uploadNow = true,
+                                prepareNow = false
+                            )
+                        ) {
+                            uploadedAny = true
+                        }
                         renderedPrimaryIndices[id] = pix
                     }
                 }
+                if (uploadedAny) bmp.prepareToDraw()
                 hasPrimaryPixels = renderedPrimaryIndices.isNotEmpty()
             } else {
                 val (bmp, outPixels) = ensurePrimaryBitmapAndBuffer(w, h, clearExisting = true)

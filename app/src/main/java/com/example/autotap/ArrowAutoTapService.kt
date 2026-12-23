@@ -65,7 +65,7 @@ class ArrowAutoTapService : AccessibilityService() {
          * Returns true if a synthetic tap is currently active or finished within the last [graceMs],
          * allowing [OverlayController] to distinguish genuine physical user touches from our own taps.
          */
-        fun isWithinSyntheticTapWindow(graceMs: Long = 65L): Boolean {
+        fun isWithinSyntheticTapWindow(graceMs: Long = 260L): Boolean {
             if (tapInFlight.get()) return true
             val now = SystemClock.uptimeMillis()
             return (now - lastSyntheticTapEndUptimeMs) <= graceMs ||
@@ -87,7 +87,7 @@ class ArrowAutoTapService : AccessibilityService() {
             if (screenX < 2f || screenY < 2f) return false
             if (!tapInFlight.compareAndSet(false, true)) return false
 
-            val safeDuration = durationMs.coerceIn(8L, 45L)
+            val safeDuration = durationMs.coerceIn(10L, 45L)
 
             return try {
                 withContext(Dispatchers.Main.immediate) {
@@ -129,7 +129,7 @@ class ArrowAutoTapService : AccessibilityService() {
                         lastSyntheticTapEndUptimeMs = SystemClock.uptimeMillis()
                         false
                     } else {
-                        withTimeoutOrNull(300L) { result.await() } ?: false
+                        withTimeoutOrNull(140L) { result.await() } ?: false
                     }
                 }
             } finally {
