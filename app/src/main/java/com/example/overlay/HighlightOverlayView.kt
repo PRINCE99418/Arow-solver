@@ -20,27 +20,18 @@ import com.example.vision.DetectedArrowVisual
 import com.example.vision.DetectedBoard
 import com.example.vision.Point2D
 import com.example.vision.ScreenCoordinateMapper
-import kotlin.math.cos
+import com.example.vision.ZeroFlickerTapTracker
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 /**
- * Pure GPU-Accelerated Photorealistic Neon Tube & Volumetric Ray Overlay Engine.
+ * Pure GPU-Accelerated Crisp Flat Vector Overlay Engine (Zero Glow / Zero Bloom / Zero Rays).
  *
- * Upgrades rendering to real-life multi-stage optical light falloff:
- * - Stage 0: Wide atmospheric fog scatter
- * - Stage 1: Soft outer neon bloom halo
- * - Stage 2: Rich saturated inner corona
- * - Stage 3: Deep hue rim edge (anchors tube cleanly in 3D on bright white boards)
- * - Stage 4: Electric vivid glass-tube body + crisp triangular arrowhead
- * - Stage 5: Incandescent white-hot plasma core + specular inner needle glint
- *
- * Volumetric Ray Effect:
- * - Batched zero-allocation directional forward fan rays + 4-point starburst glint flares
- *   shooting outward from every primary safe arrowhead tip!
- * - Zero software bitmap uploads, zero GC allocations in `onDraw()`, and instant <0.01ms
- *   arrow erase during Ultra Turbo bursts.
+ * Draws razor-sharp solid-color arrow strokes & filled triangular arrowheads strictly along each
+ * verified safe arrow's exact geometry at exact `PRIMARY_OVERLAY_ALPHA` (0.72f), so:
+ * - Zero visual bleed onto adjacent blocked arrows
+ * - 100% pixel-aligned with `ZeroFlickerTapTracker` and pre-tap micro-core verification
+ * - Instant <0.01ms partial arrow erase during Ultra Turbo bursts
  */
 class HighlightOverlayView(context: Context) : View(context) {
 
@@ -76,23 +67,19 @@ class HighlightOverlayView(context: Context) : View(context) {
     private var bestUnblockerCount: Int = 0
     private var chainStepIds: List<Int> = emptyList()
 
-    // Cached role sets (zero allocations in onDraw!)
     private var cachedFreeIds: Set<Int> = emptySet()
     private var cachedBlockedIds: Set<Int> = emptySet()
     private var cachedOrderedIds: List<Int> = emptyList()
 
-    // Batched GPU vector paths — 120+ realistic neon arrows draw in a tiny handful of GPU calls!
+    // Batched flat vector paths — zero GC allocations in onDraw()
     private val primaryShaftPath = Path()
     private val primaryHeadPath = Path()
-    private val primaryHeadInnerPath = Path()
     private val secondaryShaftPath = Path()
     private val secondaryHeadPath = Path()
     private val step2ShaftPath = Path()
     private val step2HeadPath = Path()
-    private val step2HeadInnerPath = Path()
     private val step3ShaftPath = Path()
     private val step3HeadPath = Path()
-    private val step3HeadInnerPath = Path()
     private val blockedShaftPath = Path()
     private val blockedHeadPath = Path()
 
@@ -101,24 +88,16 @@ class HighlightOverlayView(context: Context) : View(context) {
     private var hasStep2Geometry = false
     private var hasStep3Geometry = false
     private var hasBlockedGeometry = false
-    private var baseStrokePx = 10f
+    private var baseStrokePx = 9f
 
-    // Pre-computed zero-allocation ray buffers for realistic volumetric rays & tip starbursts
     private var cachedExitRayLines = FloatArray(0)
     private var cachedExitRayFloats = 0
-    private var cachedBurstCoreLines = FloatArray(0)
-    private var cachedBurstCoreFloats = 0
-    private var cachedBurstTailLines = FloatArray(0)
-    private var cachedBurstTailFloats = 0
-    private var cachedStarTips = FloatArray(0)
-    private var cachedStarTipFloats = 0
     private val cachedBadges = ArrayList<BadgeDrawSpec>(32)
 
-    // Pre-derived 6-stage optical neon palettes
-    private var primaryNeon = NeonGlowPalette.derive(Color.rgb(16, 232, 138), 0.85f)
-    private val step2Neon = NeonGlowPalette.derive(Color.rgb(56, 189, 248), 0.90f)
-    private val step3Neon = NeonGlowPalette.derive(Color.rgb(251, 191, 36), 0.90f)
-    private val blockedNeon = NeonGlowPalette.derive(Color.rgb(239, 68, 68), 0.72f)
+    private var primaryOpaqueColor: Int = Color.rgb(16, 232, 138)
+    private val step2OpaqueColor: Int = Color.rgb(56, 189, 248)
+    private val step3OpaqueColor: Int = Color.rgb(251, 191, 36)
+    private val blockedOpaqueColor: Int = Color.rgb(239, 68, 68)
 
     private data class SceneKey(
         val boardRef: DetectedBoard?,
@@ -126,7 +105,6 @@ class HighlightOverlayView(context: Context) : View(context) {
         val resultRef: SolveResult?,
         val mode: HighlightMode,
         val colorArgb: Int,
-        val glowIntensity: Float,
         val showBlockedOutlines: Boolean,
         val showExitPaths: Boolean,
         val showStepNumbers: Boolean,
@@ -139,7 +117,7 @@ class HighlightOverlayView(context: Context) : View(context) {
     private var lastSceneKey: SceneKey? = null
 
     private val pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 880L
+        duration = 800L
         repeatCount = ValueAnimator.INFINITE
         repeatMode = ValueAnimator.REVERSE
         interpolator = LinearInterpolator()
@@ -151,44 +129,8 @@ class HighlightOverlayView(context: Context) : View(context) {
         }
     }
 
-    // Reusable Paints — ZERO allocations inside onDraw()!
-    private val fogBloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    private val outerBloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    private val innerCoronaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    private val deepRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    private val midNeonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    private val hotCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    private val needleSparkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    // Crisp flat paints — ZERO glow, ZERO blur, ZERO bloom
+    private val shaftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
@@ -198,38 +140,11 @@ class HighlightOverlayView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
 
-    private val headBloomStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    private val rayGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-    }
-
-    private val rayCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-    }
-
-    private val flareDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-
-    private val exitRayHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = dp(5.5f)
-        strokeCap = Paint.Cap.ROUND
-        pathEffect = DashPathEffect(floatArrayOf(dp(11f), dp(6f)), 0f)
-    }
-
-    private val exitRayCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val exitLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2.0f)
         strokeCap = Paint.Cap.ROUND
-        pathEffect = DashPathEffect(floatArrayOf(dp(11f), dp(6f)), 0f)
+        pathEffect = DashPathEffect(floatArrayOf(dp(9f), dp(6f)), 0f)
     }
 
     private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -239,7 +154,7 @@ class HighlightOverlayView(context: Context) : View(context) {
     private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = Color.argb(242, 11, 15, 23)
-        strokeWidth = dp(1.8f)
+        strokeWidth = dp(1.6f)
     }
 
     private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -254,7 +169,6 @@ class HighlightOverlayView(context: Context) : View(context) {
     init {
         setWillNotDraw(false)
         setBackgroundColor(Color.TRANSPARENT)
-        // Pure hardware-accelerated GPU canvas rendering on Xiaomi/MIUI/HyperOS!
         setLayerType(LAYER_TYPE_HARDWARE, null)
     }
 
@@ -349,7 +263,6 @@ class HighlightOverlayView(context: Context) : View(context) {
             resultRef = result,
             mode = highlightMode,
             colorArgb = appSettings.activeHighlightColorInt,
-            glowIntensity = appSettings.glowIntensity,
             showBlockedOutlines = appSettings.showBlockedOutlines,
             showExitPaths = appSettings.showExitPaths,
             showStepNumbers = appSettings.showStepNumbers,
@@ -361,10 +274,7 @@ class HighlightOverlayView(context: Context) : View(context) {
 
         if (newKey != lastSceneKey) {
             lastSceneKey = newKey
-            primaryNeon = NeonGlowPalette.derive(
-                appSettings.activeHighlightColorInt,
-                appSettings.glowIntensity
-            )
+            primaryOpaqueColor = (0xFF shl 24) or (appSettings.activeHighlightColorInt and 0x00FFFFFF)
             recomputeActiveRoleSets()
             pathsDirty = true
             geometryCacheDirty = true
@@ -373,10 +283,6 @@ class HighlightOverlayView(context: Context) : View(context) {
         }
     }
 
-    /**
-     * Sub-0.01 ms instant arrow removal for Ultra Turbo & Wave Clear.
-     * Drops the arrow ID from the active draw set and flags path rebuild — impossible to leave stuck halos!
-     */
     fun eraseArrowInstant(arrowId: Int) {
         val removedPrimary = activePrimaryIds.remove(arrowId)
         val removedSecondary = activeSecondaryIds.remove(arrowId)
@@ -392,15 +298,12 @@ class HighlightOverlayView(context: Context) : View(context) {
     private fun clearAllPaths() {
         primaryShaftPath.reset()
         primaryHeadPath.reset()
-        primaryHeadInnerPath.reset()
         secondaryShaftPath.reset()
         secondaryHeadPath.reset()
         step2ShaftPath.reset()
         step2HeadPath.reset()
-        step2HeadInnerPath.reset()
         step3ShaftPath.reset()
         step3HeadPath.reset()
-        step3HeadInnerPath.reset()
         blockedShaftPath.reset()
         blockedHeadPath.reset()
         hasPrimaryGeometry = false
@@ -409,9 +312,6 @@ class HighlightOverlayView(context: Context) : View(context) {
         hasStep3Geometry = false
         hasBlockedGeometry = false
         cachedExitRayFloats = 0
-        cachedBurstCoreFloats = 0
-        cachedBurstTailFloats = 0
-        cachedStarTipFloats = 0
         cachedBadges.clear()
     }
 
@@ -506,19 +406,16 @@ class HighlightOverlayView(context: Context) : View(context) {
         refreshCachedOrigin()
         val mapper = createMapper(board)
         val rawStroke = board.estimatedStrokeWidthPx * ((mapper.scaleX + mapper.scaleY) * 0.5f)
-        baseStrokePx = rawStroke.coerceIn(dp(2.6f), dp(11.0f))
+        baseStrokePx = rawStroke.coerceIn(dp(2.4f), dp(9.5f))
 
         primaryShaftPath.reset()
         primaryHeadPath.reset()
-        primaryHeadInnerPath.reset()
         secondaryShaftPath.reset()
         secondaryHeadPath.reset()
         step2ShaftPath.reset()
         step2HeadPath.reset()
-        step2HeadInnerPath.reset()
         step3ShaftPath.reset()
         step3HeadPath.reset()
-        step3HeadInnerPath.reset()
         blockedShaftPath.reset()
         blockedHeadPath.reset()
 
@@ -528,20 +425,12 @@ class HighlightOverlayView(context: Context) : View(context) {
         hasStep3Geometry = false
         hasBlockedGeometry = false
 
-        val headLen = (baseStrokePx * 2.15f).coerceIn(dp(7.5f), dp(22f))
-        val headHalfW = (baseStrokePx * 1.45f).coerceIn(dp(5.5f), dp(16f))
+        val headLen = (baseStrokePx * 2.0f).coerceIn(dp(7.0f), dp(20f))
+        val headHalfW = (baseStrokePx * 1.32f).coerceIn(dp(5.0f), dp(14.5f))
 
         for (id in activePrimaryIds) {
             val visual = board.visuals[id] ?: continue
-            appendArrowVector(
-                visual = visual,
-                mapper = mapper,
-                headLen = headLen,
-                headHalfW = headHalfW,
-                shaftOut = primaryShaftPath,
-                headOut = primaryHeadPath,
-                headInnerOut = primaryHeadInnerPath
-            )
+            appendArrowVector(visual, mapper, headLen, headHalfW, primaryShaftPath, primaryHeadPath)
             hasPrimaryGeometry = true
         }
 
@@ -549,39 +438,15 @@ class HighlightOverlayView(context: Context) : View(context) {
             val visual = board.visuals[id] ?: continue
             when (id) {
                 activeStep2Id -> {
-                    appendArrowVector(
-                        visual = visual,
-                        mapper = mapper,
-                        headLen = headLen,
-                        headHalfW = headHalfW,
-                        shaftOut = step2ShaftPath,
-                        headOut = step2HeadPath,
-                        headInnerOut = step2HeadInnerPath
-                    )
+                    appendArrowVector(visual, mapper, headLen, headHalfW, step2ShaftPath, step2HeadPath)
                     hasStep2Geometry = true
                 }
                 activeStep3Id -> {
-                    appendArrowVector(
-                        visual = visual,
-                        mapper = mapper,
-                        headLen = headLen,
-                        headHalfW = headHalfW,
-                        shaftOut = step3ShaftPath,
-                        headOut = step3HeadPath,
-                        headInnerOut = step3HeadInnerPath
-                    )
+                    appendArrowVector(visual, mapper, headLen, headHalfW, step3ShaftPath, step3HeadPath)
                     hasStep3Geometry = true
                 }
                 else -> {
-                    appendArrowVector(
-                        visual = visual,
-                        mapper = mapper,
-                        headLen = headLen * 0.9f,
-                        headHalfW = headHalfW * 0.9f,
-                        shaftOut = secondaryShaftPath,
-                        headOut = secondaryHeadPath,
-                        headInnerOut = null
-                    )
+                    appendArrowVector(visual, mapper, headLen * 0.9f, headHalfW * 0.9f, secondaryShaftPath, secondaryHeadPath)
                     hasSecondaryGeometry = true
                 }
             }
@@ -589,19 +454,11 @@ class HighlightOverlayView(context: Context) : View(context) {
 
         for (id in activeBlockedIds) {
             val visual = board.visuals[id] ?: continue
-            appendArrowVector(
-                visual = visual,
-                mapper = mapper,
-                headLen = headLen * 0.85f,
-                headHalfW = headHalfW * 0.85f,
-                shaftOut = blockedShaftPath,
-                headOut = blockedHeadPath,
-                headInnerOut = null
-            )
+            appendArrowVector(visual, mapper, headLen * 0.85f, headHalfW * 0.85f, blockedShaftPath, blockedHeadPath)
             hasBlockedGeometry = true
         }
 
-        rebuildRaysAndBadges(board, mapper)
+        rebuildExitLinesAndBadges(board, mapper)
         pathsDirty = false
         geometryCacheDirty = false
     }
@@ -612,8 +469,7 @@ class HighlightOverlayView(context: Context) : View(context) {
         headLen: Float,
         headHalfW: Float,
         shaftOut: Path,
-        headOut: Path,
-        headInnerOut: Path?
+        headOut: Path
     ) {
         val dir = visual.arrow.direction
         val tip = mapper.mapPoint(visual.tipPointInBitmap)
@@ -654,147 +510,13 @@ class HighlightOverlayView(context: Context) : View(context) {
         headOut.lineTo(baseX + px * headHalfW, baseY + py * headHalfW)
         headOut.lineTo(baseX - px * headHalfW, baseY - py * headHalfW)
         headOut.close()
-
-        // Luminous inner plasma facet inside the arrowhead for crisp glass-tube realism
-        if (headInnerOut != null) {
-            val innerTipX = tip.x - dx * (headLen * 0.18f)
-            val innerTipY = tip.y - dy * (headLen * 0.18f)
-            val innerBaseX = tip.x - dx * (headLen * 0.78f)
-            val innerBaseY = tip.y - dy * (headLen * 0.78f)
-            val innerHalfW = headHalfW * 0.44f
-            headInnerOut.moveTo(innerTipX, innerTipY)
-            headInnerOut.lineTo(innerBaseX + px * innerHalfW, innerBaseY + py * innerHalfW)
-            headInnerOut.lineTo(innerBaseX - px * innerHalfW, innerBaseY - py * innerHalfW)
-            headInnerOut.close()
-        }
     }
 
-    private fun rebuildRaysAndBadges(board: DetectedBoard, mapper: ScreenCoordinateMapper) {
+    private fun rebuildExitLinesAndBadges(board: DetectedBoard, mapper: ScreenCoordinateMapper) {
         cachedExitRayFloats = 0
-        cachedBurstCoreFloats = 0
-        cachedBurstTailFloats = 0
-        cachedStarTipFloats = 0
         cachedBadges.clear()
 
         val primaryCount = activePrimaryIds.size
-        if (primaryCount > 0) {
-            val isHeroSingle = mode == HighlightMode.NEXT_MOVE ||
-                mode == HighlightMode.BEST_UNBLOCKER ||
-                mode == HighlightMode.CHAIN_PREVIEW
-            // Keep dense 80+ boards razor-fast while making every arrow visibly radiate real light rays!
-            val fanAngleCount = if (isHeroSingle) 7 else if (primaryCount <= 18) 5 else 3
-            val raysPerArrow = fanAngleCount + (if (isHeroSingle) 4 else 2) // directional fan + cross-star flare
-            val neededRayFloats = primaryCount * raysPerArrow * 4
-            if (cachedBurstCoreLines.size < neededRayFloats) {
-                cachedBurstCoreLines = FloatArray(neededRayFloats)
-            }
-            if (cachedBurstTailLines.size < neededRayFloats) {
-                cachedBurstTailLines = FloatArray(neededRayFloats)
-            }
-            if (cachedStarTips.size < primaryCount * 2) {
-                cachedStarTips = FloatArray(primaryCount * 2)
-            }
-
-            val glowNorm = settings.glowIntensity.coerceIn(0.2f, 1.0f)
-            val fanBaseLen = dp(if (isHeroSingle) 26f else if (primaryCount <= 18) 18f else 12.5f) * (0.70f + 0.55f * glowNorm)
-            val flareLen = dp(if (isHeroSingle) 15f else 9.5f) * (0.72f + 0.48f * glowNorm)
-
-            val fanAnglesRad = when (fanAngleCount) {
-                7 -> floatArrayOf(0f, 0.24f, -0.24f, 0.50f, -0.50f, 0.78f, -0.78f)
-                5 -> floatArrayOf(0f, 0.28f, -0.28f, 0.58f, -0.58f)
-                else -> floatArrayOf(0f, 0.36f, -0.36f)
-            }
-            val fanLenScale = when (fanAngleCount) {
-                7 -> floatArrayOf(1.18f, 0.90f, 0.90f, 0.72f, 0.72f, 0.56f, 0.56f)
-                5 -> floatArrayOf(1.12f, 0.84f, 0.84f, 0.62f, 0.62f)
-                else -> floatArrayOf(1.08f, 0.74f, 0.74f)
-            }
-
-            var corePtr = 0
-            var tailPtr = 0
-            var tipPtr = 0
-
-            for (arrowId in activePrimaryIds) {
-                val visual = board.visuals[arrowId] ?: continue
-                val tip = mapper.mapPoint(visual.tipPointInBitmap)
-                val dx = visual.arrow.direction.dCol.toFloat()
-                val dy = visual.arrow.direction.dRow.toFloat()
-
-                cachedStarTips[tipPtr++] = tip.x
-                cachedStarTips[tipPtr++] = tip.y
-
-                // 1. Directional volumetric fan rays shooting outward from arrowhead tip
-                for (rIdx in fanAnglesRad.indices) {
-                    val ang = fanAnglesRad[rIdx]
-                    val ca = cos(ang.toDouble()).toFloat()
-                    val sa = sin(ang.toDouble()).toFloat()
-                    val rx = dx * ca - dy * sa
-                    val ry = dx * sa + dy * ca
-                    val fullLen = fanBaseLen * fanLenScale[rIdx]
-                    val startOffset = dp(1.5f)
-                    val sx = tip.x + rx * startOffset
-                    val sy = tip.y + ry * startOffset
-                    val mx = tip.x + rx * (fullLen * 0.46f)
-                    val my = tip.y + ry * (fullLen * 0.46f)
-                    val ex = tip.x + rx * fullLen
-                    val ey = tip.y + ry * fullLen
-
-                    cachedBurstCoreLines[corePtr++] = sx
-                    cachedBurstCoreLines[corePtr++] = sy
-                    cachedBurstCoreLines[corePtr++] = mx
-                    cachedBurstCoreLines[corePtr++] = my
-
-                    cachedBurstTailLines[tailPtr++] = mx
-                    cachedBurstTailLines[tailPtr++] = my
-                    cachedBurstTailLines[tailPtr++] = ex
-                    cachedBurstTailLines[tailPtr++] = ey
-                }
-
-                // 2. Optical starburst cross-flare rays perpendicular & diagonal around the glowing tip
-                val px = -dy
-                val py = dx
-                // Perpendicular horizontal sparkle arms
-                val flareHalf = flareLen * 0.46f
-                cachedBurstCoreLines[corePtr++] = tip.x - px * flareHalf
-                cachedBurstCoreLines[corePtr++] = tip.y - py * flareHalf
-                cachedBurstCoreLines[corePtr++] = tip.x + px * flareHalf
-                cachedBurstCoreLines[corePtr++] = tip.y + py * flareHalf
-                cachedBurstTailLines[tailPtr++] = tip.x - px * flareLen
-                cachedBurstTailLines[tailPtr++] = tip.y - py * flareLen
-                cachedBurstTailLines[tailPtr++] = tip.x + px * flareLen
-                cachedBurstTailLines[tailPtr++] = tip.y + py * flareLen
-
-                // Back-glint axis sparkle on focused hero arrows
-                if (isHeroSingle) {
-                    val diagX = (dx + px) * 0.7071f
-                    val diagY = (dy + py) * 0.7071f
-                    val diag2X = (dx - px) * 0.7071f
-                    val diag2Y = (dy - py) * 0.7071f
-                    val diagLen = flareLen * 0.78f
-                    cachedBurstCoreLines[corePtr++] = tip.x - diagX * (diagLen * 0.42f)
-                    cachedBurstCoreLines[corePtr++] = tip.y - diagY * (diagLen * 0.42f)
-                    cachedBurstCoreLines[corePtr++] = tip.x + diagX * (diagLen * 0.42f)
-                    cachedBurstCoreLines[corePtr++] = tip.y + diagY * (diagLen * 0.42f)
-                    cachedBurstTailLines[tailPtr++] = tip.x - diagX * diagLen
-                    cachedBurstTailLines[tailPtr++] = tip.y - diagY * diagLen
-                    cachedBurstTailLines[tailPtr++] = tip.x + diagX * diagLen
-                    cachedBurstTailLines[tailPtr++] = tip.y + diagY * diagLen
-
-                    cachedBurstCoreLines[corePtr++] = tip.x - diag2X * (diagLen * 0.42f)
-                    cachedBurstCoreLines[corePtr++] = tip.y - diag2Y * (diagLen * 0.42f)
-                    cachedBurstCoreLines[corePtr++] = tip.x + diag2X * (diagLen * 0.42f)
-                    cachedBurstCoreLines[corePtr++] = tip.y + diag2Y * (diagLen * 0.42f)
-                    cachedBurstTailLines[tailPtr++] = tip.x - diag2X * diagLen
-                    cachedBurstTailLines[tailPtr++] = tip.y - diag2Y * diagLen
-                    cachedBurstTailLines[tailPtr++] = tip.x + diag2X * diagLen
-                    cachedBurstTailLines[tailPtr++] = tip.y + diag2Y * diagLen
-                }
-            }
-            cachedBurstCoreFloats = corePtr
-            cachedBurstTailFloats = tailPtr
-            cachedStarTipFloats = tipPtr
-        }
-
         if (settings.showExitPaths && primaryCount > 0) {
             val mappedBoard = mapper.mapRect(board.boardRectBitmap)
             val neededFloats = primaryCount * 4
@@ -802,7 +524,7 @@ class HighlightOverlayView(context: Context) : View(context) {
                 cachedExitRayLines = FloatArray(neededFloats)
             }
             var ptr = 0
-            val pad = dp(12f)
+            val pad = dp(10f)
             val viewH = if (height > 0) height.toFloat() else screenHeightPx.toFloat()
             val viewW = if (width > 0) width.toFloat() else screenWidthPx.toFloat()
 
@@ -837,7 +559,6 @@ class HighlightOverlayView(context: Context) : View(context) {
             cachedExitRayFloats = ptr
         }
 
-        val baseColor = primaryNeon.midNeonArgb
         val freeIds = cachedFreeIds
         val orderedIds = cachedOrderedIds
 
@@ -850,7 +571,7 @@ class HighlightOverlayView(context: Context) : View(context) {
                     val visual = nextId?.let { board.visuals[it] }
                     if (visual != null) {
                         val head = mapper.mapPoint(visual.headCenterInBitmap)
-                        cachedBadges.add(BadgeDrawSpec(head.x, head.y, "1", baseColor, emphasized = true, isPill = false))
+                        cachedBadges.add(BadgeDrawSpec(head.x, head.y, "1", primaryOpaqueColor, emphasized = true, isPill = false))
                     }
                 }
             }
@@ -860,16 +581,16 @@ class HighlightOverlayView(context: Context) : View(context) {
                 if (visual != null) {
                     val head = mapper.mapPoint(visual.headCenterInBitmap)
                     val label = if (bestUnblockerCount > 0) "+$bestUnblockerCount" else "KEY"
-                    cachedBadges.add(BadgeDrawSpec(head.x, head.y - dp(14f), label, baseColor, emphasized = true, isPill = true))
+                    cachedBadges.add(BadgeDrawSpec(head.x, head.y - dp(14f), label, primaryOpaqueColor, emphasized = true, isPill = true))
                 }
             }
 
             HighlightMode.CHAIN_PREVIEW -> {
-                val colors = intArrayOf(primaryNeon.midNeonArgb, step2Neon.midNeonArgb, step3Neon.midNeonArgb)
+                val colors = intArrayOf(primaryOpaqueColor, step2OpaqueColor, step3OpaqueColor)
                 chainStepIds.forEachIndexed { idx, id ->
                     val visual = board.visuals[id] ?: return@forEachIndexed
                     val head = mapper.mapPoint(visual.headCenterInBitmap)
-                    val c = if (idx < colors.size) colors[idx] else baseColor
+                    val c = if (idx < colors.size) colors[idx] else primaryOpaqueColor
                     cachedBadges.add(BadgeDrawSpec(head.x, head.y, (idx + 1).toString(), c, emphasized = idx == 0, isPill = false))
                 }
             }
@@ -879,7 +600,7 @@ class HighlightOverlayView(context: Context) : View(context) {
                     for ((index, arrowId) in orderedIds.withIndex()) {
                         val visual = board.visuals[arrowId] ?: continue
                         val head = mapper.mapPoint(visual.headCenterInBitmap)
-                        val c = if (arrowId in freeIds) baseColor else Color.argb(230, 226, 232, 240)
+                        val c = if (arrowId in freeIds) primaryOpaqueColor else Color.argb(230, 226, 232, 240)
                         cachedBadges.add(BadgeDrawSpec(head.x, head.y, (index + 1).toString(), c, emphasized = index == 0, isPill = false))
                     }
                 }
@@ -894,135 +615,73 @@ class HighlightOverlayView(context: Context) : View(context) {
             rebuildVectorPathsIfNeeded()
         }
 
-        val glowScale = (0.72f + 0.52f * settings.glowIntensity.coerceIn(0.2f, 1.0f))
-
-        // 1. Optional X-Ray Exit Laser Beams (dual-layer glowing beams!)
+        // 1. Optional crisp dashed exit path line (no bloom!)
         if (cachedExitRayFloats >= 4) {
-            exitRayHaloPaint.color = primaryNeon.outerBloomArgb
-            canvas.drawLines(cachedExitRayLines, 0, cachedExitRayFloats, exitRayHaloPaint)
-            exitRayCorePaint.color = primaryNeon.rayCoreArgb
-            canvas.drawLines(cachedExitRayLines, 0, cachedExitRayFloats, exitRayCorePaint)
+            exitLinePaint.color = withAlpha(primaryOpaqueColor, 185)
+            canvas.drawLines(cachedExitRayLines, 0, cachedExitRayFloats, exitLinePaint)
         }
 
-        // 2. Blocked Arrows (subtle crimson neon glass outline behind safe arrows)
+        // 2. Blocked arrows (subtle flat red tint only when toggled ON)
         if (hasBlockedGeometry) {
-            drawOpticalNeonBatch(
+            drawFlatArrowBatch(
                 canvas = canvas,
                 shaftPath = blockedShaftPath,
                 headPath = blockedHeadPath,
-                headInnerPath = null,
-                neon = blockedNeon,
-                strokeBase = baseStrokePx * 0.72f,
-                bloomScale = 1.9f,
-                alphaFactor = 0.48f,
-                highDetail = false
+                argb = withAlpha(blockedOpaqueColor, 118),
+                strokeWidth = (baseStrokePx * 0.72f).coerceAtLeast(dp(2.0f))
             )
         }
 
-        // 3. Secondary Upcoming Arrows (Full Solution)
+        // 3. Secondary upcoming arrows (Full Solution)
         if (hasSecondaryGeometry) {
-            drawOpticalNeonBatch(
+            val secondaryAlpha = (ZeroFlickerTapTracker.SECONDARY_OVERLAY_ALPHA * 255f).roundToInt()
+            drawFlatArrowBatch(
                 canvas = canvas,
                 shaftPath = secondaryShaftPath,
                 headPath = secondaryHeadPath,
-                headInnerPath = null,
-                neon = primaryNeon,
-                strokeBase = baseStrokePx * 0.78f,
-                bloomScale = 2.0f,
-                alphaFactor = 0.42f,
-                highDetail = false
+                argb = withAlpha(primaryOpaqueColor, secondaryAlpha),
+                strokeWidth = (baseStrokePx * 0.80f).coerceAtLeast(dp(2.2f))
             )
         }
 
-        // 4. 3-Step Domino Chain Colors (Step 2 Electric Cyan, Step 3 Solar Gold)
+        // 4. 3-Step Domino Chain colors (Step 2 Cyan, Step 3 Gold)
         if (hasStep3Geometry) {
-            drawOpticalNeonBatch(
+            drawFlatArrowBatch(
                 canvas = canvas,
                 shaftPath = step3ShaftPath,
                 headPath = step3HeadPath,
-                headInnerPath = step3HeadInnerPath,
-                neon = step3Neon,
-                strokeBase = baseStrokePx * 0.94f,
-                bloomScale = 2.5f * glowScale,
-                alphaFactor = 0.92f,
-                highDetail = true
+                argb = withAlpha(step3OpaqueColor, 188),
+                strokeWidth = (baseStrokePx * 0.90f).coerceAtLeast(dp(2.4f))
             )
         }
         if (hasStep2Geometry) {
-            drawOpticalNeonBatch(
+            drawFlatArrowBatch(
                 canvas = canvas,
                 shaftPath = step2ShaftPath,
                 headPath = step2HeadPath,
-                headInnerPath = step2HeadInnerPath,
-                neon = step2Neon,
-                strokeBase = baseStrokePx * 0.98f,
-                bloomScale = 2.7f * glowScale,
-                alphaFactor = 0.96f,
-                highDetail = true
+                argb = withAlpha(step2OpaqueColor, 198),
+                strokeWidth = (baseStrokePx * 0.94f).coerceAtLeast(dp(2.5f))
             )
         }
 
-        // 5. Primary Ultra-Realistic 6-Stage Optical Neon Tubes + Volumetric Light Rays!
-        val pulseBoost = if (needsPulseAnimation()) (0.86f + 0.14f * pulsePhase) else 1.0f
+        // 5. Primary Safe Arrows — razor-sharp FLAT exact color at PRIMARY_OVERLAY_ALPHA (0.72f)!
         if (hasPrimaryGeometry) {
-            val bloomMul = (2.75f * glowScale) * (if (needsPulseAnimation()) 0.94f + 0.22f * pulsePhase else 1.0f)
-            drawOpticalNeonBatch(
+            val baseAlpha = (ZeroFlickerTapTracker.PRIMARY_OVERLAY_ALPHA * 255f).roundToInt()
+            val alpha = if (needsPulseAnimation()) {
+                (baseAlpha * (0.78f + 0.22f * pulsePhase)).roundToInt().coerceIn(110, 235)
+            } else {
+                baseAlpha
+            }
+            drawFlatArrowBatch(
                 canvas = canvas,
                 shaftPath = primaryShaftPath,
                 headPath = primaryHeadPath,
-                headInnerPath = primaryHeadInnerPath,
-                neon = primaryNeon,
-                strokeBase = baseStrokePx * 1.06f,
-                bloomScale = bloomMul,
-                alphaFactor = pulseBoost,
-                highDetail = true
+                argb = withAlpha(primaryOpaqueColor, alpha),
+                strokeWidth = (baseStrokePx * 0.98f).coerceAtLeast(dp(2.6f))
             )
         }
 
-        // 6. Volumetric Starburst Light Rays radiating from arrow tips (batched GPU drawLines!)
-        if (cachedBurstTailFloats >= 4) {
-            rayGlowPaint.color = scaleAlpha(primaryNeon.rayTailArgb, pulseBoost)
-            rayGlowPaint.strokeWidth = dp(2.8f) * (0.75f + 0.30f * glowScale)
-            canvas.drawLines(cachedBurstTailLines, 0, cachedBurstTailFloats, rayGlowPaint)
-
-            rayGlowPaint.color = scaleAlpha(primaryNeon.innerCoronaArgb, pulseBoost * 0.85f)
-            rayGlowPaint.strokeWidth = dp(2.2f)
-            canvas.drawLines(cachedBurstCoreLines, 0, cachedBurstCoreFloats, rayGlowPaint)
-
-            rayCorePaint.color = scaleAlpha(primaryNeon.sparkleArgb, pulseBoost)
-            rayCorePaint.strokeWidth = dp(1.05f)
-            canvas.drawLines(cachedBurstCoreLines, 0, cachedBurstCoreFloats, rayCorePaint)
-        }
-
-        // 7. Radiant Optical Tip Glint Orbs (3-layer soft concentric spark!)
-        if (cachedStarTipFloats >= 2) {
-            val haloR = (baseStrokePx * 0.95f * glowScale).coerceIn(dp(4.5f), dp(12f))
-            val midR = (baseStrokePx * 0.42f).coerceIn(dp(2.4f), dp(5.5f))
-            val coreR = (baseStrokePx * 0.20f).coerceIn(dp(1.2f), dp(2.6f))
-
-            flareDotPaint.color = scaleAlpha(primaryNeon.outerBloomArgb, pulseBoost * 0.9f)
-            var i = 0
-            while (i < cachedStarTipFloats) {
-                canvas.drawCircle(cachedStarTips[i], cachedStarTips[i + 1], haloR, flareDotPaint)
-                i += 2
-            }
-
-            flareDotPaint.color = scaleAlpha(primaryNeon.hotCoreArgb, pulseBoost)
-            i = 0
-            while (i < cachedStarTipFloats) {
-                canvas.drawCircle(cachedStarTips[i], cachedStarTips[i + 1], midR, flareDotPaint)
-                i += 2
-            }
-
-            flareDotPaint.color = scaleAlpha(primaryNeon.sparkleArgb, pulseBoost)
-            i = 0
-            while (i < cachedStarTipFloats) {
-                canvas.drawCircle(cachedStarTips[i], cachedStarTips[i + 1], coreR, flareDotPaint)
-                i += 2
-            }
-        }
-
-        // 8. Compact pre-computed badges
+        // 6. Compact pre-computed step/key badges
         for (i in 0 until cachedBadges.size) {
             val badge = cachedBadges[i]
             if (badge.isPill) {
@@ -1033,85 +692,23 @@ class HighlightOverlayView(context: Context) : View(context) {
         }
     }
 
-    private fun drawOpticalNeonBatch(
+    private fun drawFlatArrowBatch(
         canvas: Canvas,
         shaftPath: Path,
         headPath: Path,
-        headInnerPath: Path?,
-        neon: NeonTubeColors,
-        strokeBase: Float,
-        bloomScale: Float,
-        alphaFactor: Float,
-        highDetail: Boolean
+        argb: Int,
+        strokeWidth: Float
     ) {
-        val fogW = (strokeBase * (bloomScale * 1.48f)).coerceAtLeast(dp(10f))
-        val outerW = (strokeBase * bloomScale).coerceAtLeast(dp(6.5f))
-        val coronaW = (strokeBase * (bloomScale * 0.62f)).coerceAtLeast(dp(4.2f))
-        val rimW = (strokeBase * 1.24f).coerceAtLeast(dp(3.4f))
-        val midW = (strokeBase * 1.04f).coerceAtLeast(dp(2.8f))
-        val coreW = (strokeBase * 0.44f).coerceIn(dp(1.4f), dp(4.0f))
-        val needleW = (strokeBase * 0.19f).coerceIn(dp(0.8f), dp(1.9f))
+        shaftPaint.color = argb
+        shaftPaint.strokeWidth = strokeWidth
+        canvas.drawPath(shaftPath, shaftPaint)
 
-        if (highDetail) {
-            // Stage 0: Wide atmospheric light scatter fog
-            fogBloomPaint.color = scaleAlpha(neon.ambientFogArgb, alphaFactor)
-            fogBloomPaint.strokeWidth = fogW
-            canvas.drawPath(shaftPath, fogBloomPaint)
-        }
-
-        // Stage 1: Wide soft optical bloom halo
-        outerBloomPaint.color = scaleAlpha(neon.outerBloomArgb, alphaFactor)
-        outerBloomPaint.strokeWidth = outerW
-        canvas.drawPath(shaftPath, outerBloomPaint)
-
-        headBloomStrokePaint.color = outerBloomPaint.color
-        headBloomStrokePaint.strokeWidth = (strokeBase * (bloomScale * 0.68f)).coerceAtLeast(dp(4.5f))
-        canvas.drawPath(headPath, headBloomStrokePaint)
-
-        if (highDetail) {
-            // Stage 2: Rich saturated inner corona
-            innerCoronaPaint.color = scaleAlpha(neon.innerCoronaArgb, alphaFactor)
-            innerCoronaPaint.strokeWidth = coronaW
-            canvas.drawPath(shaftPath, innerCoronaPaint)
-
-            headBloomStrokePaint.color = innerCoronaPaint.color
-            headBloomStrokePaint.strokeWidth = (strokeBase * 0.72f).coerceAtLeast(dp(2.4f))
-            canvas.drawPath(headPath, headBloomStrokePaint)
-
-            // Stage 3: Subtle deep hue contrast rim (gives real glass-tube depth on pure white boards)
-            deepRimPaint.color = scaleAlpha(neon.deepRimArgb, alphaFactor)
-            deepRimPaint.strokeWidth = rimW
-            canvas.drawPath(shaftPath, deepRimPaint)
-        }
-
-        // Stage 4: Electric vivid neon glass-tube body + filled triangular arrowhead
-        midNeonPaint.color = scaleAlpha(neon.midNeonArgb, alphaFactor)
-        midNeonPaint.strokeWidth = midW
-        canvas.drawPath(shaftPath, midNeonPaint)
-
-        headFillPaint.color = midNeonPaint.color
+        headFillPaint.color = argb
         canvas.drawPath(headPath, headFillPaint)
-
-        // Stage 5: Incandescent white-tinted plasma core + razor specular needle gleam
-        if (highDetail) {
-            hotCorePaint.color = scaleAlpha(neon.hotCoreArgb, alphaFactor)
-            hotCorePaint.strokeWidth = coreW
-            canvas.drawPath(shaftPath, hotCorePaint)
-
-            if (headInnerPath != null) {
-                headFillPaint.color = hotCorePaint.color
-                canvas.drawPath(headInnerPath, headFillPaint)
-            }
-
-            needleSparkPaint.color = scaleAlpha(neon.sparkleArgb, alphaFactor)
-            needleSparkPaint.strokeWidth = needleW
-            canvas.drawPath(shaftPath, needleSparkPaint)
-        }
     }
 
-    private fun scaleAlpha(argb: Int, factor: Float): Int {
-        val a = (((argb ushr 24) and 0xFF) * factor).roundToInt().coerceIn(0, 255)
-        return (a shl 24) or (argb and 0x00FFFFFF)
+    private fun withAlpha(opaqueArgb: Int, alpha: Int): Int {
+        return (alpha.coerceIn(0, 255) shl 24) or (opaqueArgb and 0x00FFFFFF)
     }
 
     private fun computeBestUnblocker(
@@ -1158,9 +755,8 @@ class HighlightOverlayView(context: Context) : View(context) {
         badgeBgPaint.color = color
         canvas.drawCircle(cx, cy, radius, badgeBgPaint)
         canvas.drawCircle(cx, cy, radius, badgeBorderPaint)
-
-        badgeTextPaint.textSize = if (label.length >= 3) dp(8f) else if (emphasized) dp(10.5f) else dp(9f)
-        val textOffset = (badgeTextPaint.descent() + badgeTextPaint.ascent()) * 0.5f
+        badgeTextPaint.textSize = if (emphasized) dp(10.5f) else dp(9.5f)
+        val textOffset = (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
         canvas.drawText(label, cx, cy - textOffset, badgeTextPaint)
     }
 
@@ -1171,16 +767,15 @@ class HighlightOverlayView(context: Context) : View(context) {
         label: String,
         color: Int
     ) {
-        badgeTextPaint.textSize = dp(11f)
+        badgeTextPaint.textSize = dp(10f)
         val textW = badgeTextPaint.measureText(label)
-        val halfW = (textW * 0.5f + dp(7f)).coerceAtLeast(dp(14f))
-        val halfH = dp(10.5f)
+        val halfW = (textW * 0.5f) + dp(8f)
+        val halfH = dp(10f)
         pillRectF.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
         badgeBgPaint.color = color
         canvas.drawRoundRect(pillRectF, halfH, halfH, badgeBgPaint)
         canvas.drawRoundRect(pillRectF, halfH, halfH, badgeBorderPaint)
-
-        val textOffset = (badgeTextPaint.descent() + badgeTextPaint.ascent()) * 0.5f
+        val textOffset = (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
         canvas.drawText(label, cx, cy - textOffset, badgeTextPaint)
     }
 

@@ -58,7 +58,8 @@ data class DetectedBoard(
     val maskCropRectBitmap: Rect2D = boardRectBitmap,
     val compIdMask: IntArray = IntArray(0),
     val estimatedStrokeWidthPx: Float = 5f,
-    val bgColorArgb: Int = 0xFFFFFFFF.toInt()
+    val bgColorArgb: Int = 0xFFFFFFFF.toInt(),
+    val occludedByBubbleIds: Set<Int> = emptySet()
 )
 
 sealed class DetectionOutcome {

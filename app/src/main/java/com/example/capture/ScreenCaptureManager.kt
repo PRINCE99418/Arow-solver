@@ -352,13 +352,13 @@ class ScreenCaptureManager(
 
         // Barrier 1: Ensure SurfaceFlinger has composited and delivered a post-hide frame without stalling forever.
         if (hadVisibleOverlay) {
-            val baseWaitMs = if (fastMode) 14L else 18L
-            val maxWaitMs = if (fastMode) 48L else 85L
-            val pollMs = if (fastMode) 5L else 8L
+            val baseWaitMs = if (fastMode) 24L else 28L
+            val maxWaitMs = if (fastMode) 70L else 100L
+            val pollMs = if (fastMode) 6L else 8L
             val postHideDeadline = hideUptimeMs + maxWaitMs
             delay(baseWaitMs)
             while (SystemClock.uptimeMillis() < postHideDeadline) {
-                if (latestFrameUptimeMs >= hideUptimeMs + (if (fastMode) 8L else 12L) &&
+                if (latestFrameUptimeMs >= hideUptimeMs + (if (fastMode) 16L else 18L) &&
                     latestFrameSeq > seqAtHide
                 ) {
                     break

@@ -741,11 +741,7 @@ class FloatingBubbleView(
     }
 
     private fun applyVisualState() {
-        val neon = NeonGlowPalette.derive(
-            currentSettings.activeHighlightColorInt,
-            currentSettings.glowIntensity
-        )
-        val accent = neon.midNeonArgb
+        val accent = currentSettings.activeHighlightColorInt
         val isHi = currentSettings.language == AppLanguage.HINGLISH
         val amber = Color.rgb(251, 191, 36)
         val greenBright = Color.rgb(34, 211, 118)
@@ -843,8 +839,8 @@ class FloatingBubbleView(
             lastPanelAccent = panelAccent
             panelBgDrawable.updateStyle(
                 accentArgb = panelAccent,
-                cornerPx = dp(22).toFloat(),
-                strokePx = dpFloat(1.3f)
+                cornerPx = dp(26).toFloat(),
+                strokePx = dpFloat(1.45f)
             )
         }
 
@@ -855,28 +851,28 @@ class FloatingBubbleView(
         val headerColor = when {
             overlayPaused || standbyNextLevel -> amber
             anyBotRunning -> greenBright
-            else -> neon.hotCoreArgb
+            else -> Color.rgb(236, 248, 255)
         }
         if (lastStatsColor != headerColor) {
             lastStatsColor = headerColor
             statsHeader.setTextColor(headerColor)
             statsBgDrawable.updateStyle(
-                bgArgb = withAlpha(panelAccent, 40),
-                borderArgb = withAlpha(panelAccent, 130),
-                cornerPx = dp(12).toFloat(),
-                strokeWidthPx = dpFloat(1f),
-                glossAlpha = 44
+                bgArgb = withAlpha(panelAccent, 38),
+                borderArgb = withAlpha(panelAccent, 155),
+                cornerPx = dp(14).toFloat(),
+                strokeWidthPx = dpFloat(1.1f),
+                glossAlpha = 74
             )
         }
 
-        // Translucent frosted glass button palettes
-        val glassOffBg = Color.argb(46, 226, 232, 240)
-        val glassOffText = Color.rgb(241, 245, 249)
-        val glassOffBorder = Color.argb(110, 226, 232, 240)
+        // Optical Liquid-Glass crystal button palettes
+        val glassOffBg = Color.argb(36, 255, 255, 255)
+        val glassOffText = Color.rgb(245, 250, 255)
+        val glassOffBorder = Color.argb(148, 220, 246, 255)
 
-        val glassOnBg = Color.argb(198, 22, 196, 108)
+        val glassOnBg = Color.argb(206, 22, 196, 108)
         val glassOnText = Color.rgb(5, 22, 14)
-        val glassOnBorder = Color.argb(220, 187, 247, 208)
+        val glassOnBorder = Color.argb(238, 220, 252, 231)
 
         styleButtonRow(
             row = btnScan,
@@ -886,12 +882,12 @@ class FloatingBubbleView(
                 isHi -> "Scan Karo"
                 else -> "Scan Now"
             },
-            bg = withAlpha(accent, 226),
+            bg = withAlpha(accent, 232),
             fg = Color.rgb(6, 12, 20),
-            border = Color.argb(230, 255, 255, 255),
-            cornerRadiusDp = 14f,
-            strokeWidthDp = 1.2f,
-            glossAlpha = 78
+            border = Color.argb(242, 255, 255, 255),
+            cornerRadiusDp = 16f,
+            strokeWidthDp = 1.25f,
+            glossAlpha = 98
         )
 
         styleButtonRow(
@@ -901,8 +897,8 @@ class FloatingBubbleView(
             bg = if (turboOn) glassOnBg else glassOffBg,
             fg = if (turboOn) glassOnText else glassOffText,
             border = if (turboOn) glassOnBorder else glassOffBorder,
-            cornerRadiusDp = 14f,
-            glossAlpha = if (turboOn) 72 else 42
+            cornerRadiusDp = 16f,
+            glossAlpha = if (turboOn) 92 else 74
         )
 
         styleButtonRow(
@@ -911,17 +907,21 @@ class FloatingBubbleView(
             text = if (autoTapOn) "Auto: ON" else "Auto-Play",
             bg = if (autoTapOn) glassOnBg else glassOffBg,
             fg = if (autoTapOn) glassOnText else glassOffText,
-            border = if (autoTapOn) glassOnBorder else glassOffBorder
+            border = if (autoTapOn) glassOnBorder else glassOffBorder,
+            cornerRadiusDp = 15f,
+            glossAlpha = if (autoTapOn) 88 else 70
         )
 
         val overlayIsOn = !overlayPaused
         styleButtonRow(
             row = btnOverlayToggle,
             symbol = if (overlayIsOn) Symbol.EYE_ON else Symbol.EYE_OFF,
-            text = if (overlayIsOn) "Glow: ON" else "Glow: OFF",
+            text = if (overlayIsOn) "Guide: ON" else "Guide: OFF",
             bg = if (overlayIsOn) glassOnBg else glassOffBg,
             fg = if (overlayIsOn) glassOnText else glassOffText,
-            border = if (overlayIsOn) glassOnBorder else glassOffBorder
+            border = if (overlayIsOn) glassOnBorder else glassOffBorder,
+            cornerRadiusDp = 15f,
+            glossAlpha = if (overlayIsOn) 88 else 70
         )
 
         styleButtonRow(
@@ -961,10 +961,11 @@ class FloatingBubbleView(
             row = btnToolsToggle,
             symbol = if (toolsDrawerExpanded) Symbol.CHEVRON_UP else Symbol.CHEVRON_DOWN,
             text = toolsText,
-            bg = if (activeExtrasCount > 0) withAlpha(accent, 44) else Color.argb(38, 255, 255, 255),
-            fg = if (activeExtrasCount > 0) neon.hotCoreArgb else Color.rgb(226, 232, 240),
-            border = if (activeExtrasCount > 0) withAlpha(accent, 145) else Color.argb(90, 255, 255, 255),
-            glossAlpha = 36
+            bg = if (activeExtrasCount > 0) withAlpha(accent, 42) else Color.argb(34, 255, 255, 255),
+            fg = if (activeExtrasCount > 0) Color.rgb(236, 248, 255) else Color.rgb(226, 238, 252),
+            border = if (activeExtrasCount > 0) withAlpha(accent, 165) else Color.argb(122, 220, 246, 255),
+            cornerRadiusDp = 15f,
+            glossAlpha = 68
         )
 
         // Tools drawer items
@@ -1017,9 +1018,11 @@ class FloatingBubbleView(
             row = btnColor,
             symbol = Symbol.COLOR_RING,
             text = "Color",
-            bg = withAlpha(accent, 48),
-            fg = neon.hotCoreArgb,
-            border = withAlpha(accent, 175)
+            bg = withAlpha(accent, 46),
+            fg = Color.rgb(240, 250, 255),
+            border = withAlpha(accent, 190),
+            cornerRadiusDp = 14f,
+            glossAlpha = 72
         )
 
         val ghostOn = currentSettings.stealthMiniOrbEnabled

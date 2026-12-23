@@ -212,7 +212,6 @@ private fun ArrowGuideRoot(
                     onDefaultModeChange = viewModel::setDefaultHighlightMode,
                     onColorPresetChange = viewModel::setHighlightColor,
                     onCustomColorChange = viewModel::setCustomHighlightColor,
-                    onGlowChange = viewModel::setGlowIntensity,
                     onScanIntervalChange = viewModel::setScanIntervalMs,
                     onAutoTapDelayChange = viewModel::setAutoTapDelayMs,
                     onShowStepNumbersChange = viewModel::setShowStepNumbers,

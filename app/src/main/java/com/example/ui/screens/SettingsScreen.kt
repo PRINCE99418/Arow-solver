@@ -64,7 +64,6 @@ import com.example.data.AppLanguage
 import com.example.data.AppSettings
 import com.example.data.HighlightColorPreset
 import com.example.data.HighlightMode
-import com.example.overlay.NeonGlowPalette
 import com.example.ui.strings.AppCopy
 import com.example.ui.theme.GlassAmbientBackdrop
 import com.example.ui.theme.GlassSurfaceCard
@@ -85,7 +84,6 @@ fun SettingsScreen(
     onDefaultModeChange: (HighlightMode) -> Unit,
     onColorPresetChange: (HighlightColorPreset) -> Unit,
     onCustomColorChange: (Long) -> Unit,
-    onGlowChange: (Float) -> Unit,
     onScanIntervalChange: (Long) -> Unit,
     onAutoTapDelayChange: (Long) -> Unit,
     onShowStepNumbersChange: (Boolean) -> Unit,
@@ -99,10 +97,7 @@ fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val isDark = settings.darkTheme
-    val neonPalette = remember(settings.activeHighlightColorInt, settings.glowIntensity) {
-        NeonGlowPalette.derive(settings.activeHighlightColorInt, settings.glowIntensity)
-    }
-    val activeColor = Color(neonPalette.midNeonArgb)
+    val activeColor = Color(settings.activeHighlightColorInt)
     val hexString = remember(settings.customHighlightColorArgb) {
         String.format("#%06X", (settings.customHighlightColorArgb and 0xFFFFFFL))
     }
@@ -137,7 +132,7 @@ fun SettingsScreen(
                         .padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // 360-Degree Custom Color Wheel + Quick Presets + Live Optical Neon & Ray Preview
+                    // 360-Degree Custom Color Wheel + Quick Presets + Crisp Flat Arrow Preview
                     GlassSurfaceCard(
                         accentColor = activeColor,
                         isDark = isDark,
@@ -150,14 +145,14 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(18.dp))
                                 .background(
-                                    if (isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.56f)
+                                    if (isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.52f)
                                 )
                                 .border(
                                     width = 1.dp,
-                                    color = activeColor.copy(alpha = 0.48f),
-                                    shape = RoundedCornerShape(16.dp)
+                                    color = activeColor.copy(alpha = 0.44f),
+                                    shape = RoundedCornerShape(18.dp)
                                 )
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -165,7 +160,6 @@ fun SettingsScreen(
                         ) {
                             LiveArrowColorPreview(
                                 highlightColorArgb = settings.activeHighlightColorInt,
-                                glowIntensity = settings.glowIntensity,
                                 showExitRay = settings.showExitPaths,
                                 modifier = Modifier
                                     .size(width = 114.dp, height = 64.dp)
@@ -356,29 +350,6 @@ fun SettingsScreen(
                                 colors = SliderDefaults.colors(
                                     thumbColor = MaterialTheme.colorScheme.secondary,
                                     activeTrackColor = MaterialTheme.colorScheme.secondary
-                                )
-                            )
-                        }
-
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(copy.setGlowIntensity, style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    text = "${(settings.glowIntensity * 100).roundToInt()}%",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = activeColor
-                                )
-                            }
-                            Slider(
-                                value = settings.glowIntensity,
-                                onValueChange = onGlowChange,
-                                valueRange = 0.2f..1.0f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = activeColor,
-                                    activeTrackColor = activeColor
                                 )
                             )
                         }
@@ -644,13 +615,10 @@ private fun ColorWheelPicker(
 @Composable
 private fun LiveArrowColorPreview(
     highlightColorArgb: Int,
-    glowIntensity: Float,
     showExitRay: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val neon = remember(highlightColorArgb, glowIntensity) {
-        NeonGlowPalette.derive(highlightColorArgb, glowIntensity)
-    }
+    val flatColor = Color(highlightColorArgb).copy(alpha = 0.85f)
 
     Canvas(modifier = modifier.background(Color(0xFFF8FAFC))) {
         val w = size.width
@@ -665,58 +633,30 @@ private fun LiveArrowColorPreview(
             }
         }
         val arrowPath = Path().apply {
-            moveTo(w * 0.14f, h * 0.72f)
-            lineTo(w * 0.14f, h * 0.36f)
-            lineTo(w * 0.50f, h * 0.36f)
+            moveTo(w * 0.16f, h * 0.72f)
+            lineTo(w * 0.16f, h * 0.36f)
+            lineTo(w * 0.56f, h * 0.36f)
         }
-        val tipX = w * 0.63f
+        val tipX = w * 0.70f
         val tipY = h * 0.36f
         val headPath = Path().apply {
             moveTo(tipX, tipY)
-            lineTo(w * 0.44f, h * 0.17f)
-            lineTo(w * 0.44f, h * 0.55f)
-            close()
-        }
-        val innerHeadPath = Path().apply {
-            moveTo(tipX - w * 0.03f, tipY)
-            lineTo(w * 0.48f, h * 0.27f)
-            lineTo(w * 0.48f, h * 0.45f)
+            lineTo(w * 0.49f, h * 0.16f)
+            lineTo(w * 0.49f, h * 0.56f)
             close()
         }
 
-        // 6-stage optical light falloff preview matching live overlay!
-        drawPath(arrowPath, Color(neon.ambientFogArgb), style = Stroke(26f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(arrowPath, Color(neon.outerBloomArgb), style = Stroke(18f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(headPath, Color(neon.outerBloomArgb), style = Stroke(12f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(arrowPath, Color(neon.innerCoronaArgb), style = Stroke(11.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(arrowPath, Color(neon.deepRimArgb), style = Stroke(8.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(arrowPath, Color(neon.midNeonArgb), style = Stroke(6.8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(headPath, Color(neon.midNeonArgb))
-        drawPath(arrowPath, Color(neon.hotCoreArgb), style = Stroke(2.8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawPath(innerHeadPath, Color(neon.hotCoreArgb))
-        drawPath(arrowPath, Color(neon.sparkleArgb), style = Stroke(1.2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-
-        // Volumetric starburst light rays shooting off arrow tip
-        val rayAngles = floatArrayOf(0f, 0.35f, -0.35f, 0.72f, -0.72f)
-        val rayLens = floatArrayOf(28f, 21f, 21f, 15f, 15f)
-        for (i in rayAngles.indices) {
-            val a = rayAngles[i].toDouble()
-            val len = rayLens[i] * (0.75f + 0.35f * glowIntensity)
-            val rx = cos(a).toFloat()
-            val ry = sin(a).toFloat()
-            val mid = Offset(tipX + rx * (len * 0.45f), tipY + ry * (len * 0.45f))
-            val end = Offset(tipX + rx * len, tipY + ry * len)
-            drawLine(Color(neon.rayTailArgb), mid, end, strokeWidth = 3f, cap = StrokeCap.Round)
-            drawLine(Color(neon.sparkleArgb), Offset(tipX, tipY), mid, strokeWidth = 1.6f, cap = StrokeCap.Round)
-        }
-        // Starburst glint orb at tip
-        drawCircle(Color(neon.outerBloomArgb), radius = 10f, center = Offset(tipX, tipY))
-        drawCircle(Color(neon.hotCoreArgb), radius = 4.5f, center = Offset(tipX, tipY))
-        drawCircle(Color(neon.sparkleArgb), radius = 2.2f, center = Offset(tipX, tipY))
+        // Crisp flat solid vector arrow preview (zero glow, zero bloom, zero rays)
+        drawPath(
+            path = arrowPath,
+            color = flatColor,
+            style = Stroke(width = 8.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(path = headPath, color = flatColor)
 
         if (showExitRay) {
             drawLine(
-                color = Color(neon.rayArgb),
+                color = flatColor.copy(alpha = 0.65f),
                 start = Offset(tipX + 4f, tipY),
                 end = Offset(w * 0.96f, tipY),
                 strokeWidth = 2.5f,

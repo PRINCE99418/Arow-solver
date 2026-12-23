@@ -71,7 +71,6 @@ import com.example.data.AppLanguage
 import com.example.data.AppSettings
 import com.example.data.GuideSessionState
 import com.example.data.SpeedrunStats
-import com.example.overlay.NeonGlowPalette
 import com.example.ui.PermissionStatusUi
 import com.example.ui.strings.AppCopy
 import com.example.ui.theme.GlassAmbientBackdrop
@@ -100,10 +99,7 @@ fun HomeScreen(
     onOpenMiuiGuide: () -> Unit
 ) {
     val isDark = settings.darkTheme
-    val neonPalette = remember(settings.activeHighlightColorInt, settings.glowIntensity) {
-        NeonGlowPalette.derive(settings.activeHighlightColorInt, settings.glowIntensity)
-    }
-    val activeAccent = Color(neonPalette.midNeonArgb)
+    val activeAccent = Color(settings.activeHighlightColorInt)
     val secondaryGlow = MaterialTheme.colorScheme.secondary
     val hexLabel = remember(settings.customHighlightColorArgb) {
         String.format("#%06X", (settings.customHighlightColorArgb and 0xFFFFFFL))
@@ -128,12 +124,12 @@ fun HomeScreen(
                         .padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Floating Frosted-Glass Top Brand Header Bar with New Glass-Neon Icon
+                    // Floating Liquid-Glass Top Brand Header Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .glassPanel(
-                                shape = RoundedCornerShape(24.dp),
+                                shape = RoundedCornerShape(26.dp),
                                 accentColor = activeAccent,
                                 isDark = isDark,
                                 emphasis = 0.5f
@@ -382,7 +378,9 @@ fun HomeScreen(
                                     .clip(CircleShape)
                                     .background(
                                         Brush.radialGradient(
-                                            colors = listOf(Color(neonPalette.hotCoreArgb), activeAccent)
+                                            colors = listOf(Color.White.copy(alpha = 0.65f), activeAccent),
+                                            center = Offset(22f, 20f),
+                                            radius = 78f
                                         )
                                     )
                                     .border(2.dp, Color.White.copy(alpha = 0.85f), CircleShape),

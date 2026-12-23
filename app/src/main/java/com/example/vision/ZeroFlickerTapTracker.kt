@@ -2,7 +2,6 @@ package com.example.vision
 
 import android.graphics.Bitmap
 import android.graphics.Rect
-import com.example.overlay.NeonGlowPalette
 import com.example.solver.ArrowSolver
 import com.example.solver.BoardState
 import com.example.solver.SolveResult
@@ -89,8 +88,8 @@ class ZeroFlickerTapTracker(
         val scaleX = crop.width / maskW.toFloat()
         val scaleY = crop.height / maskH.toFloat()
         val bgColor = currentBoard.bgColorArgb
-        val neonPrimary = NeonGlowPalette.derive(primaryColorArgb, 0.85f)
-        val neonSecondary = NeonGlowPalette.derive(secondaryColorArgb, 0.85f)
+        val flatPrimary = (0xFF shl 24) or (primaryColorArgb and 0x00FFFFFF)
+        val flatSecondary = (0xFF shl 24) or (secondaryColorArgb and 0x00FFFFFF)
 
         val freeNow = when (currentSolution) {
             is SolveResult.Solved -> currentSolution.freeNow
@@ -117,8 +116,8 @@ class ZeroFlickerTapTracker(
                 else -> 0f
             }
             val overlayColor = when {
-                isPrimary -> neonPrimary.midNeonArgb
-                isSecondary -> neonSecondary.midNeonArgb
+                isPrimary -> flatPrimary
+                isSecondary -> flatSecondary
                 else -> 0
             }
 
@@ -283,7 +282,7 @@ class ZeroFlickerTapTracker(
         val scaleX = crop.width / maskW.toFloat()
         val scaleY = crop.height / maskH.toFloat()
         val bgColor = currentBoard.bgColorArgb
-        val neonPrimary = NeonGlowPalette.derive(primaryColorArgb, 0.85f)
+        val flatPrimary = (0xFF shl 24) or (primaryColorArgb and 0x00FFFFFF)
 
         val confirmedExited = ArrayList<Int>(tappedIds.size)
 
@@ -293,9 +292,9 @@ class ZeroFlickerTapTracker(
             if (samples.isEmpty()) continue
 
             val rawPresent = visual.colorArgb
-            val blendPresent = blendOver(neonPrimary.midNeonArgb, rawPresent, PRIMARY_OVERLAY_ALPHA)
+            val blendPresent = blendOver(flatPrimary, rawPresent, PRIMARY_OVERLAY_ALPHA)
             val rawGone = bgColor
-            val blendGone = blendOver(neonPrimary.midNeonArgb, bgColor, PRIMARY_OVERLAY_ALPHA)
+            val blendGone = blendOver(flatPrimary, bgColor, PRIMARY_OVERLAY_ALPHA)
 
             var validChecks = 0
             var goneVotes = 0

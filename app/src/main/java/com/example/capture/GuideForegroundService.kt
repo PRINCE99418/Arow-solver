@@ -64,13 +64,13 @@ class GuideForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "arrow_guide_overlay_channel"
         private const val NOTIFICATION_ID = 4107
-        private const val MAX_TAPS_PER_VERIFIED_WAVE = 16
-        private const val MAX_TAPS_PER_ULTRA_WAVE = 48
+        private const val MAX_TAPS_PER_VERIFIED_WAVE = 12
+        private const val MAX_TAPS_PER_ULTRA_WAVE = 16
         private const val ULTRA_TURBO_TAP_DURATION_MS = 20L
-        private const val ULTRA_TURBO_TAP_DELAY_MS = 18L
-        private const val ULTRA_TURBO_CONFIRM_POLL_MS = 16L
+        private const val ULTRA_TURBO_TAP_DELAY_MS = 22L
+        private const val ULTRA_TURBO_CONFIRM_POLL_MS = 18L
         private const val ULTRA_TURBO_CONFIRM_MAX_POLLS = 20
-        private const val ULTRA_TURBO_RESYNC_EVERY_N_WAVES = 8
+        private const val ULTRA_TURBO_RESYNC_EVERY_N_WAVES = 3
 
         const val ACTION_START = "com.example.action.START_GUIDE"
         const val ACTION_STOP = "com.example.action.STOP_GUIDE"
@@ -564,7 +564,13 @@ class GuideForegroundService : Service() {
 
             val waveFreeIds = when (solution) {
                 is SolveResult.Solved -> solution.freeNow
-                is SolveResult.NoSolution -> solution.freeNow
+                is SolveResult.NoSolution -> {
+                    showToast(
+                        hinglish = "Detection cycle mila — bubble side mein karke dobara Scan karo.",
+                        english = "Board read uncertain (cycle) — move bubble aside and re-scan."
+                    )
+                    return@launch
+                }
                 SolveResult.EmptyBoard -> emptySet()
             }
             if (waveFreeIds.isEmpty()) {
@@ -1088,7 +1094,19 @@ class GuideForegroundService : Service() {
 
                 val waveFreeIds = when (waveSnapshotSolution) {
                     is SolveResult.Solved -> waveSnapshotSolution.freeNow
-                    is SolveResult.NoSolution -> waveSnapshotSolution.freeNow
+                    is SolveResult.NoSolution -> {
+                        stagnantCleanScans++
+                        if (stagnantCleanScans >= 2) {
+                            emergencyStopAllAutomation(
+                                hinglishToast = "Safety Guard: board clear read nahi hua, blocked click rok diya.",
+                                englishToast = "Safety Guard: uncertain board read, stopped to avoid blocked tap."
+                            )
+                            break
+                        }
+                        needsFullCleanScan = true
+                        delay(45L)
+                        continue
+                    }
                     SolveResult.EmptyBoard -> emptySet()
                 }
                 if (waveFreeIds.isEmpty()) {
@@ -1151,28 +1169,24 @@ class GuideForegroundService : Service() {
                         break
                     }
 
-                    // Right after a fresh clean scan (Wave 0), the raw arrow is guaranteed physically present;
-                    // for subsequent taps/waves run a tight 3x3 micro-core check (never outer glow!).
-                    val needsLiveCheck = !(wavesSinceCleanScan == 0 && tapsDoneThisWave == 0)
-                    if (needsLiveCheck) {
-                        val targetVisual = waveSnapshotBoard.visuals[target.arrowId]
-                        val arrowPresentNow = verifyLiveArrowPresentBeforeTap(
-                            screenX = target.screenX,
-                            screenY = target.screenY,
-                            expectedArrowColorArgb = targetVisual?.colorArgb ?: Color.rgb(16, 30, 58),
-                            bgColorArgb = waveSnapshotBoard.bgColorArgb
+                    // ALWAYS run tight 3x3 micro-core live ink check before EVERY tap — never trust stale coordinates!
+                    val targetVisual = waveSnapshotBoard.visuals[target.arrowId]
+                    val arrowPresentNow = verifyLiveArrowPresentBeforeTap(
+                        screenX = target.screenX,
+                        screenY = target.screenY,
+                        expectedArrowColorArgb = targetVisual?.colorArgb ?: Color.rgb(16, 30, 58),
+                        bgColorArgb = waveSnapshotBoard.bgColorArgb
+                    )
+                    if (!arrowPresentNow) {
+                        abortedPhantomIds.add(target.arrowId)
+                        overlayController.eraseArrowInstant(
+                            arrowId = target.arrowId,
+                            safeCount = (waveFreeIds.size - tappedInWave.size - abortedPhantomIds.size).coerceAtLeast(0),
+                            remainingCount = (totalWaveBoardArrows - tappedInWave.size).coerceAtLeast(0),
+                            liveEta = currentEtaLabel
                         )
-                        if (!arrowPresentNow) {
-                            abortedPhantomIds.add(target.arrowId)
-                            overlayController.eraseArrowInstant(
-                                arrowId = target.arrowId,
-                                safeCount = (waveFreeIds.size - tappedInWave.size - abortedPhantomIds.size).coerceAtLeast(0),
-                                remainingCount = (totalWaveBoardArrows - tappedInWave.size).coerceAtLeast(0),
-                                liveEta = currentEtaLabel
-                            )
-                            needsFullCleanScan = true
-                            break
-                        }
+                        needsFullCleanScan = true
+                        break
                     }
 
                     // Blazing-fast 8ms non-continuing tap (zero touch freeze!)
@@ -1453,7 +1467,19 @@ class GuideForegroundService : Service() {
 
                 val waveFreeIds = when (waveSolution) {
                     is SolveResult.Solved -> waveSolution.freeNow
-                    is SolveResult.NoSolution -> waveSolution.freeNow
+                    is SolveResult.NoSolution -> {
+                        stagnantWaveCount++
+                        if (stagnantWaveCount >= 2) {
+                            stopAutoTap(
+                                hinglishToast = "Safety Guard: board clear read nahi hua, Auto-Play rok diya.",
+                                englishToast = "Safety Guard: uncertain board read, stopped to avoid blocked tap."
+                            )
+                            break
+                        }
+                        needsFullCleanScan = true
+                        delay(80L)
+                        continue
+                    }
                     SolveResult.EmptyBoard -> emptySet()
                 }
                 if (waveFreeIds.isEmpty()) {
@@ -1605,8 +1631,7 @@ class GuideForegroundService : Service() {
 
     /**
      * Tight 3x3 micro-core pre-tap safety check: reads the exact 3x3 pixels directly under
-     * `(screenX, screenY)` and verifies real arrow ink OR exact inner plasma neon core —
-     * NEVER passing on wide outer glow/bloom halo pixels sitting over empty background!
+     * `(screenX, screenY)` and verifies real raw arrow ink OR the exact flat solid overlay blend.
      */
     private fun verifyLiveArrowPresentBeforeTap(
         screenX: Float,
@@ -1614,22 +1639,13 @@ class GuideForegroundService : Service() {
         expectedArrowColorArgb: Int,
         bgColorArgb: Int
     ): Boolean {
-        val neon = com.example.overlay.NeonGlowPalette.derive(
-            currentSettings.activeHighlightColorInt,
-            currentSettings.glowIntensity
-        )
-        val overlayColor = neon.midNeonArgb
-        val coreColor = neon.hotCoreArgb
+        val overlayColor = (0xFF shl 24) or (currentSettings.activeHighlightColorInt and 0x00FFFFFF)
         val alpha = ZeroFlickerTapTracker.PRIMARY_OVERLAY_ALPHA
         val inv = 1f - alpha
 
         val ovR = (overlayColor shr 16) and 0xFF
         val ovG = (overlayColor shr 8) and 0xFF
         val ovB = overlayColor and 0xFF
-
-        val coreR = (coreColor shr 16) and 0xFF
-        val coreG = (coreColor shr 8) and 0xFF
-        val coreB = coreColor and 0xFF
 
         val arrR = (expectedArrowColorArgb shr 16) and 0xFF
         val arrG = (expectedArrowColorArgb shr 8) and 0xFF
@@ -1650,12 +1666,12 @@ class GuideForegroundService : Service() {
         return captureManager.withLatestFrameLock { frame ->
             val w = frame.width
             val h = frame.height
-            if (w <= 0 || h <= 0) return@withLatestFrameLock true
+            if (w <= 0 || h <= 0) return@withLatestFrameLock false
 
             val bx = (screenX * w / captureManager.realWidthPx.coerceAtLeast(1)).roundToInt().coerceIn(0, w - 1)
             val by = (screenY * h / captureManager.realHeightPx.coerceAtLeast(1)).roundToInt().coerceIn(0, h - 1)
 
-            // Tight 3x3 micro-core window (radius 1) — never triggers on surrounding bloom halo!
+            // Tight 3x3 micro-core window directly under exact tap coordinate
             val minX = (bx - 1).coerceAtLeast(0)
             val maxX = (bx + 1).coerceAtMost(w - 1)
             val minY = (by - 1).coerceAtLeast(0)
@@ -1674,20 +1690,19 @@ class GuideForegroundService : Service() {
 
                 val distRawArr = abs(r - arrR) + abs(g - arrG) + abs(b - arrB)
                 val distBlendArr = abs(r - blendedArrR) + abs(g - blendedArrG) + abs(b - blendedArrB)
-                val distCore = abs(r - coreR) + abs(g - coreG) + abs(b - coreB)
-                val distPresent = min(min(distRawArr, distBlendArr), distCore)
+                val distPresent = min(distRawArr, distBlendArr)
 
                 val distRawBg = abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
                 val distBlendBg = abs(r - blendedBgR) + abs(g - blendedBgG) + abs(b - blendedBgB)
                 val distEmpty = min(distRawBg, distBlendBg)
 
-                if (distPresent < distEmpty * 0.85f && distPresent < 145) {
+                if (distPresent < distEmpty * 0.78f && distPresent < 120) {
                     inkPixels++
                     if (inkPixels >= 2) return@withLatestFrameLock true
                 }
             }
             false
-        } ?: true
+        } ?: false
     }
 
     /**

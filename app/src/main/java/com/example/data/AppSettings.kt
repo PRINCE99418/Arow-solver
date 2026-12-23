@@ -18,8 +18,8 @@ enum class HighlightColorPreset(
     val labelEn: String,
     val labelHinglish: String
 ) {
-    EMERALD_NEON(0xFF10E88A, "Emerald", "Hara Glow"),
-    ELECTRIC_CYAN(0xFF38BDF8, "Cyan", "Neela Glow"),
+    EMERALD_NEON(0xFF10E88A, "Emerald", "Hara"),
+    ELECTRIC_CYAN(0xFF38BDF8, "Cyan", "Neela"),
     HOT_MAGENTA(0xFFF43F5E, "Neon Pink", "Gulabi"),
     SOLAR_AMBER(0xFFFBBF24, "Solar Gold", "Gold"),
     ROYAL_VIOLET(0xFFA855F7, "Violet", "Purple")

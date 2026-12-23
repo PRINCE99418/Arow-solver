@@ -211,5 +211,89 @@ class SafeTapTargetSelectorTest {
         // mx=33 -> bmpX=(33+0.5)*10=335; rim mx=36 -> 365
         assertTrue("Expected interior core tap near x=335 (not outer rim 365), got ${target!!.screenX}", target.screenX in 328f..342f)
     }
-}
 
+    @Test
+    fun noSolutionBoardReturnsEmptyAndNullByDefault() {
+        val (board, _) = buildSyntheticBoard()
+        val selector = SafeTapTargetSelector()
+        val cycleResult = SolveResult.NoSolution(
+            reason = "Detected cycle in synthetic board",
+            freeNow = setOf(1),
+            blockedNow = setOf(2)
+        )
+
+        val single = selector.selectNextSafeTarget(
+            detectedBoard = board,
+            solveResult = cycleResult,
+            highlightedPrimaryIds = setOf(1),
+            realScreenW = 1000,
+            realScreenH = 2000
+        )
+        assertNull("NoSolution board must NOT be auto-tapped by default", single)
+
+        val wave = selector.selectWaveTargets(
+            detectedBoard = board,
+            solveResult = cycleResult,
+            highlightedPrimaryIds = setOf(1),
+            realScreenW = 1000,
+            realScreenH = 2000
+        )
+        assertTrue("NoSolution board must return empty wave by default", wave.isEmpty())
+    }
+
+    @Test
+    fun bubbleOccludedArrowIsNeverSelected() {
+        val (baseBoard, solution) = buildSyntheticBoard()
+        val occludedBoard = baseBoard.copy(occludedByBubbleIds = setOf(1))
+        val selector = SafeTapTargetSelector()
+
+        val single = selector.selectNextSafeTarget(
+            detectedBoard = occludedBoard,
+            solveResult = solution,
+            highlightedPrimaryIds = setOf(1),
+            realScreenW = 1000,
+            realScreenH = 2000
+        )
+        assertNull("Arrow whose exit path crosses the bubble must NEVER be tapped", single)
+
+        val wave = selector.selectWaveTargets(
+            detectedBoard = occludedBoard,
+            solveResult = solution,
+            highlightedPrimaryIds = setOf(1),
+            realScreenW = 1000,
+            realScreenH = 2000
+        )
+        assertTrue("Bubble-occluded arrow must be excluded from safe wave", wave.isEmpty())
+    }
+
+    @Test
+    fun lowConfidenceArrowIsNeverSelected() {
+        val (baseBoard, solution) = buildSyntheticBoard()
+        val origVisual1 = baseBoard.visuals[1]!!
+        val uncertainVisual1 = origVisual1.copy(
+            confidence = SafeTapTargetSelector.MIN_SAFE_TAP_CONFIDENCE - 0.05f
+        )
+        val uncertainBoard = baseBoard.copy(
+            visuals = baseBoard.visuals + (1 to uncertainVisual1)
+        )
+        val selector = SafeTapTargetSelector()
+
+        val single = selector.selectNextSafeTarget(
+            detectedBoard = uncertainBoard,
+            solveResult = solution,
+            highlightedPrimaryIds = setOf(1),
+            realScreenW = 1000,
+            realScreenH = 2000
+        )
+        assertNull("Low-confidence arrow must NEVER be auto-tapped", single)
+
+        val wave = selector.selectWaveTargets(
+            detectedBoard = uncertainBoard,
+            solveResult = solution,
+            highlightedPrimaryIds = setOf(1),
+            realScreenW = 1000,
+            realScreenH = 2000
+        )
+        assertTrue("Low-confidence arrow must be excluded from safe wave", wave.isEmpty())
+    }
+}

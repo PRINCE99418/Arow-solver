@@ -15,33 +15,39 @@ import android.graphics.drawable.Drawable
 import kotlin.math.min
 
 /**
- * Hardware-accelerated Glassmorphism Drawables for the Floating Orb & 2-Tier HUD Popup Deck.
+ * Hardware-accelerated optical Liquid Glassmorphism Drawables for the Floating Orb
+ * & 2-Tier HUD Popup Menu.
  *
- * Crafts genuine optical frosted-glass aesthetics with:
- * - Translucent multi-stop glass base allowing game board depth to subtly show through
- * - Internal ambient refraction glow orbs tinted with the user's active Color Wheel neon hue
- * - Diagonal upper-left specular light reflection sweep (curved studio glass sheen)
- * - Hairline gradient rim border (bright white specular top-left -> glowing neon bottom-right)
+ * Emulates curved iOS 26 / VisionOS liquid crystal lenses:
+ * - Crystal-clear low-opacity smoky body so live board depth refracts visibly through
+ * - Smooth curved meniscus liquid dome sheen along the upper ~42% + crisp top hair catchlight
+ * - Concave inner Fresnel bevel
+ * - Chromatic iridescent rim border (specular white -> electric cyan -> violet -> accent -> white)
+ * - Soft bottom caustic refraction bounce glow where light exits the lens
  */
 class GlassPanelDrawable(
     private var cornerRadiusPx: Float
 ) : Drawable() {
 
     private var accentColor: Int = Color.rgb(16, 232, 138)
-    private var secondaryColor: Int = Color.rgb(56, 189, 248)
-    private var rimStrokePx: Float = 2.4f
+    private val cyanRefraction: Int = Color.rgb(56, 208, 255)
+    private val violetRefraction: Int = Color.rgb(167, 139, 250)
+    private var rimStrokePx: Float = 2.6f
 
     private val rectF = RectF()
     private val innerRectF = RectF()
-    private val sheenPath = Path()
+    private val topEdgeRectF = RectF()
+    private val domeRectF = RectF()
     private val clipPath = Path()
 
     private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val orbTopPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val orbBottomPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val depthTopPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val depthBottomPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val domePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val topCatchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val innerBevelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
     private var shadersDirty = true
 
@@ -67,88 +73,113 @@ class GlassPanelDrawable(
 
         val half = rimStrokePx * 0.5f
         rectF.set(bounds.left + half, bounds.top + half, bounds.right - half, bounds.bottom - half)
-        innerRectF.set(rectF.left + 1.5f, rectF.top + 1.5f, rectF.right - 1.5f, rectF.bottom - 1.5f)
+        innerRectF.set(rectF.left + 1.8f, rectF.top + 1.8f, rectF.right - 1.8f, rectF.bottom - 1.8f)
 
         clipPath.reset()
         clipPath.addRoundRect(rectF, cornerRadiusPx, cornerRadiusPx, Path.Direction.CW)
 
-        // Rich translucent midnight frosted glass base gradient
+        // Crystal-clear low-opacity smoky liquid lens body
         basePaint.shader = LinearGradient(
             rectF.left, rectF.top, rectF.right, rectF.bottom,
             intArrayOf(
-                Color.argb(214, 30, 41, 62),
-                Color.argb(202, 13, 20, 34),
-                Color.argb(218, 9, 14, 24)
+                Color.argb(176, 38, 52, 78),
+                Color.argb(150, 15, 24, 42),
+                Color.argb(174, 10, 17, 32)
             ),
-            floatArrayOf(0f, 0.45f, 1f),
+            floatArrayOf(0f, 0.48f, 1f),
             Shader.TileMode.CLAMP
         )
 
-        // Subtle internal neon refraction orb (top-right)
-        val rTop = min(w, h) * 0.72f
-        orbTopPaint.shader = RadialGradient(
-            rectF.right - w * 0.14f, rectF.top + h * 0.10f, rTop.coerceAtLeast(10f),
-            intArrayOf(withAlpha(accentColor, 62), withAlpha(accentColor, 18), Color.TRANSPARENT),
-            floatArrayOf(0f, 0.45f, 1f),
+        // Chromatic cyan-to-accent lens dispersion pockets inside the glass
+        val rTop = min(w, h) * 0.85f
+        depthTopPaint.shader = RadialGradient(
+            rectF.left + w * 0.16f, rectF.top + h * 0.12f, rTop.coerceAtLeast(14f),
+            intArrayOf(withAlpha(cyanRefraction, 58), withAlpha(violetRefraction, 20), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.46f, 1f),
             Shader.TileMode.CLAMP
         )
 
-        // Secondary cool refraction orb (bottom-left)
-        val rBot = min(w, h) * 0.65f
-        orbBottomPaint.shader = RadialGradient(
-            rectF.left + w * 0.12f, rectF.bottom - h * 0.12f, rBot.coerceAtLeast(10f),
-            intArrayOf(withAlpha(secondaryColor, 46), Color.TRANSPARENT),
-            floatArrayOf(0f, 1f),
+        val rBot = min(w, h) * 0.78f
+        depthBottomPaint.shader = RadialGradient(
+            rectF.right - w * 0.16f, rectF.bottom - h * 0.10f, rBot.coerceAtLeast(14f),
+            intArrayOf(withAlpha(accentColor, 62), withAlpha(violetRefraction, 18), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.48f, 1f),
             Shader.TileMode.CLAMP
         )
 
-        // Diagonal glossy glass highlight sweep across the upper corner
-        sheenPath.reset()
-        sheenPath.moveTo(rectF.left, rectF.top)
-        sheenPath.lineTo(rectF.right, rectF.top)
-        sheenPath.lineTo(rectF.right, rectF.top + h * 0.18f)
-        sheenPath.cubicTo(
-            rectF.left + w * 0.62f, rectF.top + h * 0.28f,
-            rectF.left + w * 0.28f, rectF.top + h * 0.12f,
-            rectF.left, rectF.top + h * 0.34f
+        // Smooth curved liquid meniscus dome across upper ~42%
+        domeRectF.set(
+            rectF.left - w * 0.14f,
+            rectF.top - h * 0.34f,
+            rectF.right + w * 0.14f,
+            rectF.top + h * 0.44f
         )
-        sheenPath.close()
-
-        sheenPaint.shader = LinearGradient(
-            rectF.left, rectF.top, rectF.left + w * 0.55f, rectF.top + h * 0.34f,
+        domePaint.shader = LinearGradient(
+            rectF.centerX(), rectF.top, rectF.centerX(), rectF.top + h * 0.44f,
             intArrayOf(
-                Color.argb(46, 255, 255, 255),
-                Color.argb(14, 255, 255, 255),
+                Color.argb(102, 255, 255, 255),
+                Color.argb(42, 224, 246, 255),
+                Color.argb(10, 255, 255, 255),
                 Color.TRANSPARENT
             ),
-            floatArrayOf(0f, 0.55f, 1f),
+            floatArrayOf(0f, 0.34f, 0.72f, 1f),
             Shader.TileMode.CLAMP
         )
 
-        // Crisp specular hairline border: white-frosted top-left -> neon accent bottom-right
+        // Bottom caustic light exit pool (signature liquid glass optics)
+        causticPaint.shader = RadialGradient(
+            rectF.centerX(), rectF.bottom + h * 0.08f, w * 0.56f,
+            intArrayOf(
+                Color.argb(66, 255, 255, 255),
+                withAlpha(accentColor, 46),
+                withAlpha(cyanRefraction, 20),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0f, 0.34f, 0.68f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        // Crisp upper liquid-edge specular hair catchlight
+        topEdgeRectF.set(rectF.left + 2f, rectF.top + 1.2f, rectF.right - 2f, rectF.top + cornerRadiusPx * 1.4f)
+        topCatchPaint.strokeWidth = 2.0f
+        topCatchPaint.shader = LinearGradient(
+            rectF.left, rectF.top, rectF.right, rectF.top,
+            intArrayOf(
+                Color.TRANSPARENT,
+                Color.argb(215, 255, 255, 255),
+                Color.argb(190, 210, 245, 255),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0.06f, 0.32f, 0.68f, 0.94f),
+            Shader.TileMode.CLAMP
+        )
+
+        // Inner concave Fresnel bevel
+        innerBevelPaint.strokeWidth = 1.6f
+        innerBevelPaint.shader = LinearGradient(
+            innerRectF.left, innerRectF.top, innerRectF.right, innerRectF.bottom,
+            intArrayOf(
+                Color.argb(115, 255, 255, 255),
+                Color.argb(26, 255, 255, 255),
+                withAlpha(cyanRefraction, 44),
+                withAlpha(accentColor, 82)
+            ),
+            floatArrayOf(0f, 0.38f, 0.72f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        // Chromatic iridescent Fresnel rim border
         borderPaint.strokeWidth = rimStrokePx
         borderPaint.shader = LinearGradient(
             rectF.left, rectF.top, rectF.right, rectF.bottom,
             intArrayOf(
-                Color.argb(175, 255, 255, 255),
-                withAlpha(accentColor, 130),
-                Color.argb(58, 255, 255, 255),
-                withAlpha(accentColor, 195)
+                Color.argb(235, 255, 255, 255),
+                withAlpha(cyanRefraction, 205),
+                withAlpha(violetRefraction, 175),
+                withAlpha(accentColor, 210),
+                Color.argb(225, 255, 255, 255)
             ),
-            floatArrayOf(0f, 0.35f, 0.68f, 1f),
-            Shader.TileMode.CLAMP
-        )
-
-        // Ultra-fine inner white glass bevel
-        innerBevelPaint.strokeWidth = 1.2f
-        innerBevelPaint.shader = LinearGradient(
-            innerRectF.left, innerRectF.top, innerRectF.right, innerRectF.bottom,
-            intArrayOf(
-                Color.argb(65, 255, 255, 255),
-                Color.TRANSPARENT,
-                withAlpha(accentColor, 48)
-            ),
-            floatArrayOf(0f, 0.5f, 1f),
+            floatArrayOf(0f, 0.25f, 0.52f, 0.78f, 1f),
             Shader.TileMode.CLAMP
         )
 
@@ -162,12 +193,20 @@ class GlassPanelDrawable(
         canvas.save()
         canvas.clipPath(clipPath)
         canvas.drawRect(rectF, basePaint)
-        canvas.drawRect(rectF, orbTopPaint)
-        canvas.drawRect(rectF, orbBottomPaint)
-        canvas.drawPath(sheenPath, sheenPaint)
+        canvas.drawRect(rectF, depthTopPaint)
+        canvas.drawRect(rectF, depthBottomPaint)
+        canvas.drawOval(domeRectF, domePaint)
+        canvas.drawRect(rectF, causticPaint)
         canvas.restore()
 
-        canvas.drawRoundRect(innerRectF, cornerRadiusPx - 1f, cornerRadiusPx - 1f, innerBevelPaint)
+        canvas.drawRoundRect(innerRectF, (cornerRadiusPx - 1.5f).coerceAtLeast(1f), (cornerRadiusPx - 1.5f).coerceAtLeast(1f), innerBevelPaint)
+        canvas.drawLine(
+            rectF.left + cornerRadiusPx * 0.65f,
+            rectF.top + 1.8f,
+            rectF.right - cornerRadiusPx * 0.65f,
+            rectF.top + 1.8f,
+            topCatchPaint
+        )
         canvas.drawRoundRect(rectF, cornerRadiusPx, cornerRadiusPx, borderPaint)
     }
 
@@ -184,15 +223,20 @@ class GlassPanelDrawable(
 }
 
 /**
- * 3D Frosted Crystal Glass Floating Orb with glossy specular crescent highlight & neon halo rim.
+ * 3D Optical Liquid-Glass Droplet Orb with curved meniscus dome sheen, chromatic iridescent
+ * Fresnel rim, and lower caustic bounce highlight.
  */
 class GlassOrbDrawable : Drawable() {
     private var accentColor: Int = Color.rgb(16, 232, 138)
-    private var rimStrokePx: Float = 4f
+    private val cyanRefraction: Int = Color.rgb(56, 208, 255)
+    private val violetRefraction: Int = Color.rgb(167, 139, 250)
+    private var rimStrokePx: Float = 4.2f
 
     private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val innerGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val specPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val innerFresnelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val specDomePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glintDotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val specArcRect = RectF()
     private var shadersDirty = true
@@ -219,47 +263,77 @@ class GlassOrbDrawable : Drawable() {
         val cy = bounds.exactCenterY()
         val radius = (min(w, h) * 0.5f) - rimStrokePx * 0.5f
 
+        // Crystal droplet body
         bodyPaint.shader = RadialGradient(
-            cx - radius * 0.25f, cy - radius * 0.28f, radius * 1.35f,
+            cx - radius * 0.24f, cy - radius * 0.28f, radius * 1.38f,
             intArrayOf(
-                Color.argb(232, 42, 56, 82),
-                Color.argb(220, 14, 21, 35),
-                Color.argb(238, 8, 12, 22)
+                Color.argb(196, 62, 84, 118),
+                Color.argb(166, 18, 28, 48),
+                Color.argb(206, 9, 15, 28)
             ),
-            floatArrayOf(0f, 0.55f, 1f),
+            floatArrayOf(0f, 0.54f, 1f),
             Shader.TileMode.CLAMP
         )
 
-        innerGlowPaint.shader = RadialGradient(
-            cx, cy + radius * 0.20f, radius * 0.95f,
-            intArrayOf(withAlpha(accentColor, 85), withAlpha(accentColor, 20), Color.TRANSPARENT),
-            floatArrayOf(0f, 0.55f, 1f),
+        // Lower caustic refraction pool
+        causticPaint.shader = RadialGradient(
+            cx, cy + radius * 0.42f, radius * 0.85f,
+            intArrayOf(
+                Color.argb(105, 255, 255, 255),
+                withAlpha(accentColor, 110),
+                withAlpha(cyanRefraction, 38),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0f, 0.36f, 0.70f, 1f),
             Shader.TileMode.CLAMP
         )
 
+        // Curved upper meniscus dome sheen
         specArcRect.set(
-            cx - radius * 0.62f,
-            cy - radius * 0.78f,
-            cx + radius * 0.62f,
-            cy - radius * 0.10f
+            cx - radius * 0.70f,
+            cy - radius * 0.86f,
+            cx + radius * 0.70f,
+            cy - radius * 0.04f
         )
-        specPaint.shader = LinearGradient(
+        specDomePaint.shader = LinearGradient(
             cx, specArcRect.top, cx, specArcRect.bottom,
-            intArrayOf(Color.argb(128, 255, 255, 255), Color.TRANSPARENT),
-            floatArrayOf(0f, 1f),
+            intArrayOf(
+                Color.argb(175, 255, 255, 255),
+                Color.argb(58, 224, 248, 255),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0f, 0.48f, 1f),
             Shader.TileMode.CLAMP
         )
 
+        // Tiny bright liquid droplet catchlight dot
+        glintDotPaint.color = Color.argb(225, 255, 255, 255)
+
+        // Inner concave Fresnel bevel
+        innerFresnelPaint.strokeWidth = 2.0f
+        innerFresnelPaint.shader = LinearGradient(
+            cx - radius, cy - radius, cx + radius, cy + radius,
+            intArrayOf(
+                Color.argb(145, 255, 255, 255),
+                Color.TRANSPARENT,
+                withAlpha(accentColor, 95)
+            ),
+            floatArrayOf(0f, 0.48f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        // Iridescent white -> cyan -> violet -> accent -> white border
         borderPaint.strokeWidth = rimStrokePx
         borderPaint.shader = LinearGradient(
             cx - radius, cy - radius, cx + radius, cy + radius,
             intArrayOf(
-                Color.argb(215, 255, 255, 255),
+                Color.argb(245, 255, 255, 255),
+                withAlpha(cyanRefraction, 220),
+                withAlpha(violetRefraction, 195),
                 accentColor,
-                withAlpha(accentColor, 185),
-                Color.argb(220, 255, 255, 255)
+                Color.argb(235, 255, 255, 255)
             ),
-            floatArrayOf(0f, 0.35f, 0.72f, 1f),
+            floatArrayOf(0f, 0.25f, 0.50f, 0.76f, 1f),
             Shader.TileMode.CLAMP
         )
         shadersDirty = false
@@ -275,8 +349,10 @@ class GlassOrbDrawable : Drawable() {
         val radius = (min(w, h) * 0.5f) - rimStrokePx * 0.5f
 
         canvas.drawCircle(cx, cy, radius, bodyPaint)
-        canvas.drawCircle(cx, cy, radius, innerGlowPaint)
-        canvas.drawOval(specArcRect, specPaint)
+        canvas.drawCircle(cx, cy, radius, causticPaint)
+        canvas.drawOval(specArcRect, specDomePaint)
+        canvas.drawCircle(cx - radius * 0.34f, cy - radius * 0.46f, radius * 0.085f, glintDotPaint)
+        canvas.drawCircle(cx, cy, (radius - 2f).coerceAtLeast(1f), innerFresnelPaint)
         canvas.drawCircle(cx, cy, radius, borderPaint)
     }
 
@@ -293,19 +369,22 @@ class GlassOrbDrawable : Drawable() {
 }
 
 /**
- * Frosted Glass Pill/Button Drawable with upper specular gloss highlight & crisp hairline glass rim.
+ * Optical Liquid-Glass Pill/Button Drawable with curved meniscus upper sheen, lower caustic
+ * catchlight, and iridescent specular rim border.
  */
 class GlassButtonDrawable : Drawable() {
-    private var bgColor: Int = Color.argb(115, 255, 255, 255)
-    private var borderColor: Int = Color.argb(120, 255, 255, 255)
+    private var bgColor: Int = Color.argb(92, 255, 255, 255)
+    private var borderColor: Int = Color.argb(155, 255, 255, 255)
     private var cornerRadiusPx: Float = 24f
-    private var strokePx: Float = 2f
-    private var sheenAlpha: Int = 52
+    private var strokePx: Float = 2.2f
+    private var sheenAlpha: Int = 78
 
     private val rectF = RectF()
-    private val sheenRectF = RectF()
+    private val domeRectF = RectF()
+    private val clipPath = Path()
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val domePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private var shadersDirty = true
 
@@ -314,7 +393,7 @@ class GlassButtonDrawable : Drawable() {
         borderArgb: Int,
         cornerPx: Float,
         strokeWidthPx: Float,
-        glossAlpha: Int = 52
+        glossAlpha: Int = 78
     ) {
         if (bgColor != bgArgb || borderColor != borderArgb ||
             cornerRadiusPx != cornerPx || strokePx != strokeWidthPx || sheenAlpha != glossAlpha
@@ -335,28 +414,55 @@ class GlassButtonDrawable : Drawable() {
     }
 
     private fun rebuildShadersIfNeeded() {
-        if (bounds.width() <= 2 || bounds.height() <= 2) return
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
+        if (w <= 2f || h <= 2f) return
         val half = strokePx * 0.5f
         rectF.set(bounds.left + half, bounds.top + half, bounds.right - half, bounds.bottom - half)
-        sheenRectF.set(rectF.left + 1f, rectF.top + 1f, rectF.right - 1f, rectF.top + rectF.height() * 0.50f)
+
+        clipPath.reset()
+        clipPath.addRoundRect(rectF, cornerRadiusPx, cornerRadiusPx, Path.Direction.CW)
 
         bgPaint.color = bgColor
-        sheenPaint.shader = LinearGradient(
-            sheenRectF.left, sheenRectF.top, sheenRectF.left, sheenRectF.bottom,
+
+        // Curved meniscus gloss cap across top ~54%
+        domeRectF.set(
+            rectF.left - w * 0.08f,
+            rectF.top - h * 0.35f,
+            rectF.right + w * 0.08f,
+            rectF.top + h * 0.54f
+        )
+        domePaint.shader = LinearGradient(
+            rectF.centerX(), rectF.top, rectF.centerX(), rectF.top + h * 0.54f,
             intArrayOf(
-                Color.argb(sheenAlpha.coerceIn(0, 120), 255, 255, 255),
+                Color.argb((sheenAlpha * 1.25f).toInt().coerceIn(0, 165), 255, 255, 255),
+                Color.argb((sheenAlpha * 0.35f).toInt().coerceIn(0, 80), 220, 246, 255),
                 Color.TRANSPARENT
             ),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        // Soft bottom caustic exit sheen
+        causticPaint.shader = RadialGradient(
+            rectF.centerX(), rectF.bottom + h * 0.12f, w * 0.52f,
+            intArrayOf(Color.argb((sheenAlpha * 0.60f).toInt().coerceIn(0, 90), 255, 255, 255), Color.TRANSPARENT),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP
         )
 
-        val topRim = blendWhite(borderColor, 0.42f)
+        val topRim = blendWhite(borderColor, 0.62f)
+        val cyanEdge = Color.argb(Color.alpha(borderColor).coerceIn(80, 220), 125, 222, 255)
         borderPaint.strokeWidth = strokePx
         borderPaint.shader = LinearGradient(
             rectF.left, rectF.top, rectF.right, rectF.bottom,
-            intArrayOf(topRim, borderColor, withAlpha(borderColor, (Color.alpha(borderColor) * 0.68f).toInt())),
-            floatArrayOf(0f, 0.5f, 1f),
+            intArrayOf(
+                topRim,
+                cyanEdge,
+                borderColor,
+                blendWhite(borderColor, 0.45f)
+            ),
+            floatArrayOf(0f, 0.32f, 0.72f, 1f),
             Shader.TileMode.CLAMP
         )
         shadersDirty = false
@@ -366,10 +472,14 @@ class GlassButtonDrawable : Drawable() {
         if (shadersDirty) rebuildShadersIfNeeded()
         if (rectF.isEmpty) return
 
-        canvas.drawRoundRect(rectF, cornerRadiusPx, cornerRadiusPx, bgPaint)
+        canvas.save()
+        canvas.clipPath(clipPath)
+        canvas.drawRect(rectF, bgPaint)
         if (sheenAlpha > 0) {
-            canvas.drawRoundRect(sheenRectF, cornerRadiusPx * 0.85f, cornerRadiusPx * 0.85f, sheenPaint)
+            canvas.drawOval(domeRectF, domePaint)
+            canvas.drawRect(rectF, causticPaint)
         }
+        canvas.restore()
         canvas.drawRoundRect(rectF, cornerRadiusPx, cornerRadiusPx, borderPaint)
     }
 

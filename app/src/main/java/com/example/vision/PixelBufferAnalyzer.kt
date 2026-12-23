@@ -553,19 +553,29 @@ class PixelBufferAnalyzer {
         }
 
         val blockersById = LinkedHashMap<Int, Set<Int>>(finalComponents.size * 2)
-        // Balanced corridor band catches real blockers reliably on dense 80+ arrow boards without spilling into adjacent lanes.
-        val rayHalfBand = max(2, (estimatedStrokeWidth * 0.56f).roundToInt()).coerceAtMost(4)
+        val occludedByBubbleIds = LinkedHashSet<Int>()
+        // Conservative corridor band catches real blockers reliably on dense 80+ arrow boards without false clears.
+        val rayHalfBand = max(2, (estimatedStrokeWidth * 0.72f).roundToInt()).coerceAtMost(6)
 
         for (comp in finalComponents) {
             val info = headAnalyses[comp.id] ?: continue
-            blockersById[comp.id] = castPixelRayForBlockers(
+            val (blockers, hitsBubble) = castPixelRayForBlockers(
                 arrowId = comp.id,
                 info = info,
                 compIdMask = compIdMask,
                 workW = workW,
                 workH = workH,
-                rayHalfBand = rayHalfBand
+                rayHalfBand = rayHalfBand,
+                hasExclude = hasExclude,
+                exMinX = exMinX,
+                exMaxX = exMaxX,
+                exMinY = exMinY,
+                exMaxY = exMaxY
             )
+            blockersById[comp.id] = blockers
+            if (hitsBubble) {
+                occludedByBubbleIds.add(comp.id)
+            }
         }
 
         val detected = DetectedBoard(
@@ -583,7 +593,8 @@ class PixelBufferAnalyzer {
             maskCropRectBitmap = maskCropRectBitmap,
             compIdMask = compIdMask,
             estimatedStrokeWidthPx = estimatedStrokeWidth / scale,
-            bgColorArgb = bgColor
+            bgColorArgb = bgColor,
+            occludedByBubbleIds = occludedByBubbleIds
         )
         return DetectionOutcome.Found(detected)
     }
@@ -679,9 +690,9 @@ class PixelBufferAnalyzer {
         val headCenterX = if (headCount > 0) (headSumX / headCount).toFloat() else tipFallbackX.toFloat()
         val headCenterY = if (headCount > 0) (headSumY / headCount).toFloat() else tipFallbackY.toFloat()
 
-        // Keep neck strictly right behind the arrowhead so U/L-turn tails never rotate direction 90/180 deg!
-        val neckMin = min(max(headRadius, (strokeWidth * 2.1f).roundToInt()), max(1, (maxGeo * 0.42f).toInt()))
-        val neckMax = min(max(neckMin + 3, (strokeWidth * 3.8f).roundToInt()), maxGeo)
+        // Sample the straight neck behind the arrowhead wings (not inside the flared triangle).
+        val neckMin = min(max(4, (strokeWidth * 2.1f).roundToInt()), max(1, (maxGeo * 0.35f).toInt()))
+        val neckMax = min(max(neckMin + 4, (strokeWidth * 3.8f).roundToInt()), max(neckMin + 2, (maxGeo * 0.65f).toInt()))
 
         var neckSumX = 0.0
         var neckSumY = 0.0
@@ -698,8 +709,8 @@ class PixelBufferAnalyzer {
         }
 
         if (neckCount == 0) {
-            val fallbackMin = max(1, (maxGeo * 0.25f).toInt())
-            val fallbackMax = max(fallbackMin + 1, (maxGeo * 0.55f).toInt())
+            val fallbackMin = max(1, (maxGeo * 0.20f).toInt())
+            val fallbackMax = max(fallbackMin + 1, (maxGeo * 0.50f).toInt())
             for (p in comp.pixels) {
                 val g = headGeo[p]
                 if (g in fallbackMin..fallbackMax) {
@@ -723,6 +734,16 @@ class PixelBufferAnalyzer {
             if (dy >= 0f) Direction.DOWN else Direction.UP
         }
 
+        // Measure axis clarity: ambiguous diagonal vectors (bend right behind head) get lower confidence
+        // so SafeTapTargetSelector refuses to auto-click uncertain arrows.
+        val majorAxis = max(abs(dx), abs(dy))
+        val minorAxis = min(abs(dx), abs(dy))
+        val axisClarity = if (majorAxis > 0.5f) {
+            ((majorAxis - minorAxis) / majorAxis).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
         var tipX = headCenterX
         var tipY = headCenterY
         var bestProj = Int.MIN_VALUE
@@ -740,7 +761,10 @@ class PixelBufferAnalyzer {
 
         val spine = buildGeodesicSpine(comp, headGeo, maxGeo, workW, strokeWidth)
         val dominance = abs(scoreA - scoreB) / max(1f, scoreA + scoreB)
-        val confidence = (0.55f + dominance * 0.45f).coerceIn(0.55f, 0.99f)
+        val rawConf = 0.52f + dominance * 0.36f + axisClarity * 0.12f
+        // Penalize heavily ambiguous diagonal direction or near-tie head/tail scores.
+        val penalty = if (dominance < 0.08f || axisClarity < 0.25f) 0.18f else 0f
+        val confidence = (rawConf - penalty).coerceIn(0.40f, 0.99f)
 
         return HeadAnalysis(
             tipX = tipX,
@@ -910,10 +934,16 @@ class PixelBufferAnalyzer {
         compIdMask: IntArray,
         workW: Int,
         workH: Int,
-        rayHalfBand: Int
-    ): Set<Int> {
+        rayHalfBand: Int,
+        hasExclude: Boolean,
+        exMinX: Int,
+        exMaxX: Int,
+        exMinY: Int,
+        exMaxY: Int
+    ): Pair<Set<Int>, Boolean> {
         val dir = info.direction
         val blockers = LinkedHashSet<Int>()
+        var hitsBubble = false
 
         val horizontal = (dir == Direction.LEFT || dir == Direction.RIGHT)
         val axisStart: Int
@@ -960,7 +990,11 @@ class PixelBufferAnalyzer {
         if (horizontal) {
             val minSy = baseOffMin.coerceIn(0, workH - 1)
             val maxSy = baseOffMax.coerceIn(0, workH - 1)
+            val bubbleYOverlap = hasExclude && maxSy >= exMinY && minSy <= exMaxY
             while (cx in 0 until workW) {
+                if (bubbleYOverlap && cx in exMinX..exMaxX) {
+                    hitsBubble = true
+                }
                 for (sy in minSy..maxSy) {
                     val hitId = compIdMask[sy * workW + cx]
                     if (hitId > 0 && hitId != arrowId) {
@@ -972,7 +1006,11 @@ class PixelBufferAnalyzer {
         } else {
             val minSx = baseOffMin.coerceIn(0, workW - 1)
             val maxSx = baseOffMax.coerceIn(0, workW - 1)
+            val bubbleXOverlap = hasExclude && maxSx >= exMinX && minSx <= exMaxX
             while (cy in 0 until workH) {
+                if (bubbleXOverlap && cy in exMinY..exMaxY) {
+                    hitsBubble = true
+                }
                 val rowOff = cy * workW
                 for (sx in minSx..maxSx) {
                     val hitId = compIdMask[rowOff + sx]
@@ -984,7 +1022,7 @@ class PixelBufferAnalyzer {
             }
         }
 
-        return blockers
+        return blockers to hitsBubble
     }
 
     private fun computeChamferDistanceInPlace(fgMask: BooleanArray, dist: IntArray, w: Int, h: Int) {

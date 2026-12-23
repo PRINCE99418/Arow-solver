@@ -21,6 +21,10 @@ import kotlin.math.min
  */
 class SafeTapTargetSelector {
 
+    companion object {
+        const val MIN_SAFE_TAP_CONFIDENCE = 0.68f
+    }
+
     data class SafeTapTarget(
         val arrowId: Int,
         val screenX: Float,
@@ -40,7 +44,8 @@ class SafeTapTargetSelector {
         realScreenH: Int,
         bubbleScreenRect: Rect? = null,
         excludedIds: Set<Int> = emptySet(),
-        maxTargets: Int = 64
+        maxTargets: Int = 64,
+        allowPartialNoSolution: Boolean = false
     ): List<SafeTapTarget> {
         if (realScreenW <= 0 || realScreenH <= 0) return emptyList()
         val maskW = detectedBoard.maskWidth
@@ -49,13 +54,18 @@ class SafeTapTargetSelector {
 
         val freeNow = when (solveResult) {
             is SolveResult.Solved -> solveResult.freeNow
-            is SolveResult.NoSolution -> solveResult.freeNow
+            is SolveResult.NoSolution -> if (allowPartialNoSolution) solveResult.freeNow else emptySet()
             SolveResult.EmptyBoard -> emptySet()
         }
         if (freeNow.isEmpty() || highlightedPrimaryIds.isEmpty()) return emptyList()
 
+        val occluded = detectedBoard.occludedByBubbleIds
         val eligibleIds = freeNow.filter { id ->
-            id in highlightedPrimaryIds && id !in excludedIds
+            val conf = detectedBoard.visuals[id]?.confidence ?: 0f
+            id in highlightedPrimaryIds &&
+                id !in excludedIds &&
+                id !in occluded &&
+                conf >= MIN_SAFE_TAP_CONFIDENCE
         }
         if (eligibleIds.isEmpty()) return emptyList()
 
@@ -128,7 +138,8 @@ class SafeTapTargetSelector {
         realScreenW: Int,
         realScreenH: Int,
         bubbleScreenRect: Rect? = null,
-        excludedIds: Set<Int> = emptySet()
+        excludedIds: Set<Int> = emptySet(),
+        allowPartialNoSolution: Boolean = false
     ): SafeTapTarget? {
         if (realScreenW <= 0 || realScreenH <= 0) return null
         val maskW = detectedBoard.maskWidth
@@ -137,13 +148,18 @@ class SafeTapTargetSelector {
 
         val freeNow = when (solveResult) {
             is SolveResult.Solved -> solveResult.freeNow
-            is SolveResult.NoSolution -> solveResult.freeNow
+            is SolveResult.NoSolution -> if (allowPartialNoSolution) solveResult.freeNow else emptySet()
             SolveResult.EmptyBoard -> emptySet()
         }
         if (freeNow.isEmpty() || highlightedPrimaryIds.isEmpty()) return null
 
+        val occluded = detectedBoard.occludedByBubbleIds
         val eligibleIds = freeNow.filter { id ->
-            id in highlightedPrimaryIds && id !in excludedIds
+            val conf = detectedBoard.visuals[id]?.confidence ?: 0f
+            id in highlightedPrimaryIds &&
+                id !in excludedIds &&
+                id !in occluded &&
+                conf >= MIN_SAFE_TAP_CONFIDENCE
         }
         if (eligibleIds.isEmpty()) return null
 
