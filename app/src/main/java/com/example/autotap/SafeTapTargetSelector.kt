@@ -60,11 +60,13 @@ class SafeTapTargetSelector {
         if (freeNow.isEmpty() || highlightedPrimaryIds.isEmpty()) return emptyList()
 
         val occluded = detectedBoard.occludedByBubbleIds
+        val rawBlocked = detectedBoard.rawObstacleBlockedIds
         val eligibleIds = freeNow.filter { id ->
             val conf = detectedBoard.visuals[id]?.confidence ?: 0f
             id in highlightedPrimaryIds &&
                 id !in excludedIds &&
                 id !in occluded &&
+                id !in rawBlocked &&
                 conf >= MIN_SAFE_TAP_CONFIDENCE
         }
         if (eligibleIds.isEmpty()) return emptyList()
@@ -154,11 +156,13 @@ class SafeTapTargetSelector {
         if (freeNow.isEmpty() || highlightedPrimaryIds.isEmpty()) return null
 
         val occluded = detectedBoard.occludedByBubbleIds
+        val rawBlocked = detectedBoard.rawObstacleBlockedIds
         val eligibleIds = freeNow.filter { id ->
             val conf = detectedBoard.visuals[id]?.confidence ?: 0f
             id in highlightedPrimaryIds &&
                 id !in excludedIds &&
                 id !in occluded &&
+                id !in rawBlocked &&
                 conf >= MIN_SAFE_TAP_CONFIDENCE
         }
         if (eligibleIds.isEmpty()) return null

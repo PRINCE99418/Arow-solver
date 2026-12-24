@@ -51,6 +51,7 @@ class PixelBufferAnalyzer {
         var stamp = IntArray(totalPixels)
         var distA = IntArray(totalPixels)
         var distB = IntArray(totalPixels)
+        var parent = IntArray(totalPixels)
         var currentStamp = 0
 
         fun ensureCapacity(totalPixels: Int) {
@@ -58,6 +59,7 @@ class PixelBufferAnalyzer {
                 stamp = IntArray(totalPixels)
                 distA = IntArray(totalPixels)
                 distB = IntArray(totalPixels)
+                parent = IntArray(totalPixels)
                 currentStamp = 0
             } else {
                 stamp.fill(0, 0, totalPixels)
@@ -386,19 +388,36 @@ class PixelBufferAnalyzer {
         val medianMeanDistScaled = sampleDists[sampleDists.size / 2].coerceAtLeast(3)
         val estimatedStrokeWidth = ((medianMeanDistScaled / 3f) * 2.5f).coerceIn(3f, 26f)
 
+        // Compute median arrow luminance across valid components to reject pale translucent UI rings
+        // (such as a Liquid Glass floating orb edge) while ALWAYS preserving dark arrows and red blocked arrows.
+        val sampleLumas = ArrayList<Int>(validComponents.size)
+        for (comp in validComponents) {
+            val l = (299 * comp.avgR + 587 * comp.avgG + 114 * comp.avgB) / 1000
+            sampleLumas.add(l)
+        }
+        sampleLumas.sort()
+        val medianArrowLuma = sampleLumas[sampleLumas.size / 2]
+
         val arrowOnlyComponents = ArrayList<RawComponent>(validComponents.size)
         for ((idx, comp) in validComponents.withIndex()) {
             val meanD = meanDistByComp[idx]
             val maxD = maxDistByComp[idx]
             val boxArea = (comp.width.toLong() * comp.height.toLong()).coerceAtLeast(1L)
             val fillRatio = comp.pixels.size.toFloat() / boxArea.toFloat()
+            val compLuma = (299 * comp.avgR + 587 * comp.avgG + 114 * comp.avgB) / 1000
 
             val isSolidUiBlob =
                 (meanD > medianMeanDistScaled * 2.4f && comp.pixels.size > 900) ||
                     (maxD > (estimatedStrokeWidth * 3f * 2.8f).toInt() && fillRatio > 0.35f)
 
+            val isRedBlockedArrow = comp.avgR > comp.avgG + 50 && comp.avgR > comp.avgB + 50
+            val isPaleTranslucentUiFragment = isLightCanvas &&
+                medianArrowLuma < 110 &&
+                !isRedBlockedArrow &&
+                comp.pixels.size < 260 &&
+                compLuma > medianArrowLuma + 90
+
             val isGhostOverlayComp = if (hasGhostGuard) {
-                val compLuma = (299 * comp.avgR + 587 * comp.avgG + 114 * comp.avgB) / 1000
                 val distCompGhost = abs(comp.avgR - ghostR) + abs(comp.avgG - ghostG) + abs(comp.avgB - ghostB)
                 val lumaMatchesGhost = if (isLightCanvas) {
                     compLuma >= 120 && abs(compLuma - ghostLuma) <= 26
@@ -410,7 +429,7 @@ class PixelBufferAnalyzer {
                 false
             }
 
-            if (!isSolidUiBlob && !isGhostOverlayComp) {
+            if (!isSolidUiBlob && !isPaleTranslucentUiFragment && !isGhostOverlayComp) {
                 arrowOnlyComponents.add(comp)
             }
         }
@@ -554,18 +573,23 @@ class PixelBufferAnalyzer {
 
         val blockersById = LinkedHashMap<Int, Set<Int>>(finalComponents.size * 2)
         val occludedByBubbleIds = LinkedHashSet<Int>()
-        // Conservative corridor band catches real blockers reliably on dense 80+ arrow boards without false clears.
+        val rawObstacleBlockedIds = LinkedHashSet<Int>()
+        // Conservative corridor band catches real blockers reliably on dense 150+ arrow shaped boards.
         val rayHalfBand = max(2, (estimatedStrokeWidth * 0.72f).roundToInt()).coerceAtMost(6)
+        val rawStartClearancePx = max(3, (estimatedStrokeWidth * 0.9f).roundToInt())
 
         for (comp in finalComponents) {
             val info = headAnalyses[comp.id] ?: continue
-            val (blockers, hitsBubble) = castPixelRayForBlockers(
+            val (blockers, flags) = castPixelRayForBlockers(
                 arrowId = comp.id,
                 info = info,
                 compIdMask = compIdMask,
+                fgMask = fgMask,
                 workW = workW,
                 workH = workH,
                 rayHalfBand = rayHalfBand,
+                strokeWidth = estimatedStrokeWidth,
+                rawStartClearancePx = rawStartClearancePx,
                 hasExclude = hasExclude,
                 exMinX = exMinX,
                 exMaxX = exMaxX,
@@ -573,8 +597,11 @@ class PixelBufferAnalyzer {
                 exMaxY = exMaxY
             )
             blockersById[comp.id] = blockers
-            if (hitsBubble) {
+            if ((flags and RAY_FLAG_BUBBLE) != 0) {
                 occludedByBubbleIds.add(comp.id)
+            }
+            if ((flags and RAY_FLAG_RAW_OBSTACLE) != 0) {
+                rawObstacleBlockedIds.add(comp.id)
             }
         }
 
@@ -594,7 +621,8 @@ class PixelBufferAnalyzer {
             compIdMask = compIdMask,
             estimatedStrokeWidthPx = estimatedStrokeWidth / scale,
             bgColorArgb = bgColor,
-            occludedByBubbleIds = occludedByBubbleIds
+            occludedByBubbleIds = occludedByBubbleIds,
+            rawObstacleBlockedIds = rawObstacleBlockedIds
         )
         return DetectionOutcome.Found(detected)
     }
@@ -759,7 +787,29 @@ class PixelBufferAnalyzer {
             }
         }
 
-        val spine = buildGeodesicSpine(comp, headGeo, maxGeo, workW, strokeWidth)
+        // Trace exact pixel-locked centerline from true farthest tail -> head tip using BFS parent pointers!
+        // Works universally on ANY shape (square, bunny, house, animal, spiral, sharp U-turns & zigzags).
+        val (tailPixel, _) = bfsFarthestFast(
+            startPixel = headTipPixel,
+            compId = comp.id,
+            compIdMask = compIdMask,
+            workW = workW,
+            workH = workH,
+            scratch = scratch,
+            outDist = headGeo,
+            queue = bfsQueue,
+            recordParents = true
+        )
+        val spine = traceExactCenterlinePolyline(
+            tailPixel = tailPixel,
+            headPixel = headTipPixel,
+            compId = comp.id,
+            compIdMask = compIdMask,
+            distMap = distMap,
+            parent = scratch.parent,
+            workW = workW,
+            workH = workH
+        )
         val dominance = abs(scoreA - scoreB) / max(1f, scoreA + scoreB)
         val rawConf = 0.52f + dominance * 0.36f + axisClarity * 0.12f
         // Penalize heavily ambiguous diagonal direction or near-tie head/tail scores.
@@ -817,16 +867,19 @@ class PixelBufferAnalyzer {
         workH: Int,
         scratch: BfsScratch,
         outDist: IntArray,
-        queue: IntArray
+        queue: IntArray,
+        recordParents: Boolean = false
     ): Pair<Int, Int> {
         val mark = scratch.nextStamp()
         val stamp = scratch.stamp
+        val parent = scratch.parent
         var qHead = 0
         var qTail = 0
 
         queue[qTail++] = startPixel
         stamp[startPixel] = mark
         outDist[startPixel] = 0
+        if (recordParents) parent[startPixel] = -1
 
         var farthestPixel = startPixel
         var maxDist = 0
@@ -848,48 +901,48 @@ class PixelBufferAnalyzer {
             if (cx > 0) {
                 val nb = curr - 1
                 if (compIdMask[nb] == compId && stamp[nb] != mark && qTail < qSize) {
-                    stamp[nb] = mark; outDist[nb] = nextDist; queue[qTail++] = nb
+                    stamp[nb] = mark; outDist[nb] = nextDist; if (recordParents) parent[nb] = curr; queue[qTail++] = nb
                 }
             }
             if (cx + 1 < workW) {
                 val nb = curr + 1
                 if (compIdMask[nb] == compId && stamp[nb] != mark && qTail < qSize) {
-                    stamp[nb] = mark; outDist[nb] = nextDist; queue[qTail++] = nb
+                    stamp[nb] = mark; outDist[nb] = nextDist; if (recordParents) parent[nb] = curr; queue[qTail++] = nb
                 }
             }
             if (cy > 0) {
                 val up = curr - workW
                 if (compIdMask[up] == compId && stamp[up] != mark && qTail < qSize) {
-                    stamp[up] = mark; outDist[up] = nextDist; queue[qTail++] = up
+                    stamp[up] = mark; outDist[up] = nextDist; if (recordParents) parent[up] = curr; queue[qTail++] = up
                 }
                 if (cx > 0) {
                     val nb = up - 1
                     if (compIdMask[nb] == compId && stamp[nb] != mark && qTail < qSize) {
-                        stamp[nb] = mark; outDist[nb] = nextDist; queue[qTail++] = nb
+                        stamp[nb] = mark; outDist[nb] = nextDist; if (recordParents) parent[nb] = curr; queue[qTail++] = nb
                     }
                 }
                 if (cx + 1 < workW) {
                     val nb = up + 1
                     if (compIdMask[nb] == compId && stamp[nb] != mark && qTail < qSize) {
-                        stamp[nb] = mark; outDist[nb] = nextDist; queue[qTail++] = nb
+                        stamp[nb] = mark; outDist[nb] = nextDist; if (recordParents) parent[nb] = curr; queue[qTail++] = nb
                     }
                 }
             }
             if (cy + 1 < workH) {
                 val dn = curr + workW
                 if (compIdMask[dn] == compId && stamp[dn] != mark && qTail < qSize) {
-                    stamp[dn] = mark; outDist[dn] = nextDist; queue[qTail++] = dn
+                    stamp[dn] = mark; outDist[dn] = nextDist; if (recordParents) parent[dn] = curr; queue[qTail++] = dn
                 }
                 if (cx > 0) {
                     val nb = dn - 1
                     if (compIdMask[nb] == compId && stamp[nb] != mark && qTail < qSize) {
-                        stamp[nb] = mark; outDist[nb] = nextDist; queue[qTail++] = nb
+                        stamp[nb] = mark; outDist[nb] = nextDist; if (recordParents) parent[nb] = curr; queue[qTail++] = nb
                     }
                 }
                 if (cx + 1 < workW) {
                     val nb = dn + 1
                     if (compIdMask[nb] == compId && stamp[nb] != mark && qTail < qSize) {
-                        stamp[nb] = mark; outDist[nb] = nextDist; queue[qTail++] = nb
+                        stamp[nb] = mark; outDist[nb] = nextDist; if (recordParents) parent[nb] = curr; queue[qTail++] = nb
                     }
                 }
             }
@@ -898,82 +951,186 @@ class PixelBufferAnalyzer {
         return farthestPixel to maxDist
     }
 
-    private fun buildGeodesicSpine(
-        comp: RawComponent,
-        headGeo: IntArray,
-        maxGeo: Int,
+    /**
+     * Exact parent-pointer BFS centerline trace from tail -> head tip.
+     *
+     * Unlike geodesic bucket averaging (which cuts diagonally across empty white space on sharp
+     * 90-degree corners, U-turns, and zigzags), this stays 100% locked strictly inside the real
+     * arrow pixels, nudges each interior sample to the local stroke center (`distMap` max in a
+     * 3x3 window), and applies corner-preserving Ramer-Douglas-Peucker simplification (`eps = 1.05px`).
+     */
+    private fun traceExactCenterlinePolyline(
+        tailPixel: Int,
+        headPixel: Int,
+        compId: Int,
+        compIdMask: IntArray,
+        distMap: IntArray,
+        parent: IntArray,
         workW: Int,
-        strokeWidth: Float
+        workH: Int
     ): List<Point2D> {
-        val bucketStep = max(4, (strokeWidth * 1.6f).roundToInt())
-        val bucketCount = (maxGeo / bucketStep) + 1
-        val sumX = DoubleArray(bucketCount)
-        val sumY = DoubleArray(bucketCount)
-        val counts = IntArray(bucketCount)
+        val rawPts = ArrayList<Point2D>(64)
+        var curr = tailPixel
+        var guard = 0
+        val maxGuard = workW + workH + 4096
+        while (curr >= 0 && guard++ < maxGuard) {
+            val cy = curr / workW
+            val cx = curr - cy * workW
 
-        for (p in comp.pixels) {
-            val b = (headGeo[p] / bucketStep).coerceIn(0, bucketCount - 1)
-            val py = p / workW
-            sumX[b] += (p - py * workW)
-            sumY[b] += py
-            counts[b]++
+            // Keep exact endpoints untouched; gently pull interior samples to the local stroke center.
+            val isEndpoint = curr == tailPixel || curr == headPixel
+            var bestX = cx
+            var bestY = cy
+            if (!isEndpoint) {
+                var bestD = distMap[curr]
+                val minX = (cx - 1).coerceAtLeast(0)
+                val maxX = (cx + 1).coerceAtMost(workW - 1)
+                val minY = (cy - 1).coerceAtLeast(0)
+                val maxY = (cy + 1).coerceAtMost(workH - 1)
+                for (ny in minY..maxY) {
+                    val rowOff = ny * workW
+                    for (nx in minX..maxX) {
+                        val idx = rowOff + nx
+                        if (compIdMask[idx] == compId && distMap[idx] > bestD) {
+                            bestD = distMap[idx]
+                            bestX = nx
+                            bestY = ny
+                        }
+                    }
+                }
+            }
+            rawPts.add(Point2D(bestX.toFloat(), bestY.toFloat()))
+            if (curr == headPixel) break
+            curr = parent[curr]
         }
+        if (rawPts.size <= 2) return rawPts
+        return simplifyRdp(rawPts, epsilon = 1.05f)
+    }
 
-        val points = ArrayList<Point2D>(bucketCount)
-        for (b in bucketCount - 1 downTo 0) {
-            if (counts[b] > 0) {
-                points.add(Point2D((sumX[b] / counts[b]).toFloat(), (sumY[b] / counts[b]).toFloat()))
+    private fun simplifyRdp(points: List<Point2D>, epsilon: Float): List<Point2D> {
+        val n = points.size
+        if (n <= 2) return points
+        val keep = BooleanArray(n)
+        keep[0] = true
+        keep[n - 1] = true
+        val epsSq = epsilon * epsilon
+
+        val stackStart = IntArray(n)
+        val stackEnd = IntArray(n)
+        var top = 0
+        stackStart[top] = 0
+        stackEnd[top] = n - 1
+        top++
+
+        while (top > 0) {
+            top--
+            val s = stackStart[top]
+            val e = stackEnd[top]
+            if (e - s <= 1) continue
+
+            val ax = points[s].x
+            val ay = points[s].y
+            val bx = points[e].x
+            val by = points[e].y
+            val dx = bx - ax
+            val dy = by - ay
+            val lenSq = dx * dx + dy * dy
+
+            var maxDistSq = -1f
+            var splitIdx = -1
+            for (i in (s + 1) until e) {
+                val px = points[i].x
+                val py = points[i].y
+                val distSq = if (lenSq < 1e-6f) {
+                    val ox = px - ax
+                    val oy = py - ay
+                    ox * ox + oy * oy
+                } else {
+                    val t = (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0f, 1f)
+                    val ox = px - (ax + t * dx)
+                    val oy = py - (ay + t * dy)
+                    ox * ox + oy * oy
+                }
+                if (distSq > maxDistSq) {
+                    maxDistSq = distSq
+                    splitIdx = i
+                }
+            }
+            if (maxDistSq > epsSq && splitIdx > s && splitIdx < e) {
+                keep[splitIdx] = true
+                stackStart[top] = s
+                stackEnd[top] = splitIdx
+                top++
+                stackStart[top] = splitIdx
+                stackEnd[top] = e
+                top++
             }
         }
-        return points
+
+        val out = ArrayList<Point2D>(n / 3 + 2)
+        for (i in 0 until n) {
+            if (keep[i]) out.add(points[i])
+        }
+        return out
+    }
+
+    private companion object {
+        const val RAY_FLAG_BUBBLE = 1
+        const val RAY_FLAG_RAW_OBSTACLE = 2
     }
 
     private fun castPixelRayForBlockers(
         arrowId: Int,
         info: HeadAnalysis,
         compIdMask: IntArray,
+        fgMask: BooleanArray,
         workW: Int,
         workH: Int,
         rayHalfBand: Int,
+        strokeWidth: Float,
+        rawStartClearancePx: Int,
         hasExclude: Boolean,
         exMinX: Int,
         exMaxX: Int,
         exMinY: Int,
         exMaxY: Int
-    ): Pair<Set<Int>, Boolean> {
+    ): Pair<Set<Int>, Int> {
         val dir = info.direction
         val blockers = LinkedHashSet<Int>()
-        var hitsBubble = false
+        var flags = 0
 
         val horizontal = (dir == Direction.LEFT || dir == Direction.RIGHT)
+        val maxNeckShift = max(1, (strokeWidth * 0.40f).roundToInt())
         val axisStart: Int
         val startX: Int
         val startY: Int
         when (dir) {
             Direction.RIGHT -> {
-                // Start 1px ahead of tip so tight 1-2px blockers NEVER get skipped!
                 startX = info.tipX.roundToInt() + 1
-                startY = ((info.neckCenterY * 0.65f) + (info.headCenterY * 0.35f)).roundToInt()
+                val clampedNeckY = info.neckCenterY.coerceIn(info.headCenterY - maxNeckShift, info.headCenterY + maxNeckShift)
+                startY = ((clampedNeckY * 0.55f) + (info.headCenterY * 0.45f)).roundToInt()
                 axisStart = info.tipY.roundToInt()
             }
             Direction.LEFT -> {
                 startX = info.tipX.roundToInt() - 1
-                startY = ((info.neckCenterY * 0.65f) + (info.headCenterY * 0.35f)).roundToInt()
+                val clampedNeckY = info.neckCenterY.coerceIn(info.headCenterY - maxNeckShift, info.headCenterY + maxNeckShift)
+                startY = ((clampedNeckY * 0.55f) + (info.headCenterY * 0.45f)).roundToInt()
                 axisStart = info.tipY.roundToInt()
             }
             Direction.DOWN -> {
-                startX = ((info.neckCenterX * 0.65f) + (info.headCenterX * 0.35f)).roundToInt()
+                val clampedNeckX = info.neckCenterX.coerceIn(info.headCenterX - maxNeckShift, info.headCenterX + maxNeckShift)
+                startX = ((clampedNeckX * 0.55f) + (info.headCenterX * 0.45f)).roundToInt()
                 startY = info.tipY.roundToInt() + 1
                 axisStart = info.tipX.roundToInt()
             }
             Direction.UP -> {
-                startX = ((info.neckCenterX * 0.65f) + (info.headCenterX * 0.35f)).roundToInt()
+                val clampedNeckX = info.neckCenterX.coerceIn(info.headCenterX - maxNeckShift, info.headCenterX + maxNeckShift)
+                startX = ((clampedNeckX * 0.55f) + (info.headCenterX * 0.45f)).roundToInt()
                 startY = info.tipY.roundToInt() - 1
                 axisStart = info.tipX.roundToInt()
             }
         }
 
-        // Cover union of neck/head corridor AND skewed tip point if tip differs by >= 2px
         val baseOffMin = if (horizontal) {
             min(startY, axisStart) - rayHalfBand
         } else {
@@ -987,42 +1144,68 @@ class PixelBufferAnalyzer {
 
         var cx = startX
         var cy = startY
+        var step = 0
+        var consecutiveRawHits = 0
         if (horizontal) {
             val minSy = baseOffMin.coerceIn(0, workH - 1)
             val maxSy = baseOffMax.coerceIn(0, workH - 1)
             val bubbleYOverlap = hasExclude && maxSy >= exMinY && minSy <= exMaxY
             while (cx in 0 until workW) {
-                if (bubbleYOverlap && cx in exMinX..exMaxX) {
-                    hitsBubble = true
+                val inBubbleNow = bubbleYOverlap && cx in exMinX..exMaxX
+                if (inBubbleNow) {
+                    flags = flags or RAY_FLAG_BUBBLE
                 }
+                var rawHitThisSlice = false
                 for (sy in minSy..maxSy) {
-                    val hitId = compIdMask[sy * workW + cx]
+                    val idx = sy * workW + cx
+                    val hitId = compIdMask[idx]
                     if (hitId > 0 && hitId != arrowId) {
                         blockers.add(hitId)
+                    } else if (hitId == 0 && fgMask[idx] && step >= rawStartClearancePx && !inBubbleNow) {
+                        rawHitThisSlice = true
                     }
                 }
+                if (rawHitThisSlice) {
+                    consecutiveRawHits++
+                    if (consecutiveRawHits >= 2) flags = flags or RAY_FLAG_RAW_OBSTACLE
+                } else {
+                    consecutiveRawHits = 0
+                }
                 cx += dir.dCol
+                step++
             }
         } else {
             val minSx = baseOffMin.coerceIn(0, workW - 1)
             val maxSx = baseOffMax.coerceIn(0, workW - 1)
             val bubbleXOverlap = hasExclude && maxSx >= exMinX && minSx <= exMaxX
             while (cy in 0 until workH) {
-                if (bubbleXOverlap && cy in exMinY..exMaxY) {
-                    hitsBubble = true
+                val inBubbleNow = bubbleXOverlap && cy in exMinY..exMaxY
+                if (inBubbleNow) {
+                    flags = flags or RAY_FLAG_BUBBLE
                 }
+                var rawHitThisSlice = false
                 val rowOff = cy * workW
                 for (sx in minSx..maxSx) {
-                    val hitId = compIdMask[rowOff + sx]
+                    val idx = rowOff + sx
+                    val hitId = compIdMask[idx]
                     if (hitId > 0 && hitId != arrowId) {
                         blockers.add(hitId)
+                    } else if (hitId == 0 && fgMask[idx] && step >= rawStartClearancePx && !inBubbleNow) {
+                        rawHitThisSlice = true
                     }
                 }
+                if (rawHitThisSlice) {
+                    consecutiveRawHits++
+                    if (consecutiveRawHits >= 2) flags = flags or RAY_FLAG_RAW_OBSTACLE
+                } else {
+                    consecutiveRawHits = 0
+                }
                 cy += dir.dRow
+                step++
             }
         }
 
-        return blockers to hitsBubble
+        return blockers to flags
     }
 
     private fun computeChamferDistanceInPlace(fgMask: BooleanArray, dist: IntArray, w: Int, h: Int) {

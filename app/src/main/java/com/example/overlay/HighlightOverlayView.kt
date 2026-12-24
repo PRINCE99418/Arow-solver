@@ -341,17 +341,23 @@ class HighlightOverlayView(context: Context) : View(context) {
         val orderedIds = cachedOrderedIds
         computeBestUnblocker(board, freeIds, orderedIds)
 
+        val hardBlocked = board.rawObstacleBlockedIds
         when (mode) {
             HighlightMode.NEXT_MOVE -> {
-                val nextId = orderedIds.firstOrNull() ?: freeIds.firstOrNull()
+                val nextId = orderedIds.firstOrNull { it !in hardBlocked }
+                    ?: freeIds.firstOrNull { it !in hardBlocked }
                 if (nextId != null) activePrimaryIds.add(nextId)
             }
             HighlightMode.BEST_UNBLOCKER -> {
-                val bestId = bestUnblockerId ?: orderedIds.firstOrNull() ?: freeIds.firstOrNull()
+                val bestId = bestUnblockerId?.takeIf { it !in hardBlocked }
+                    ?: orderedIds.firstOrNull { it !in hardBlocked }
+                    ?: freeIds.firstOrNull { it !in hardBlocked }
                 if (bestId != null) activePrimaryIds.add(bestId)
             }
             HighlightMode.SHOW_ALL_SAFE -> {
-                activePrimaryIds.addAll(freeIds)
+                for (id in freeIds) {
+                    if (id !in hardBlocked) activePrimaryIds.add(id)
+                }
             }
             HighlightMode.CHAIN_PREVIEW -> {
                 val chain = orderedIds.take(3).ifEmpty { freeIds.take(3) }
@@ -376,6 +382,11 @@ class HighlightOverlayView(context: Context) : View(context) {
 
         if (settings.showBlockedOutlines) {
             for (id in blockedIds) {
+                if (id !in activePrimaryIds && id !in activeSecondaryIds) {
+                    activeBlockedIds.add(id)
+                }
+            }
+            for (id in hardBlocked) {
                 if (id !in activePrimaryIds && id !in activeSecondaryIds) {
                     activeBlockedIds.add(id)
                 }
@@ -406,7 +417,7 @@ class HighlightOverlayView(context: Context) : View(context) {
         refreshCachedOrigin()
         val mapper = createMapper(board)
         val rawStroke = board.estimatedStrokeWidthPx * ((mapper.scaleX + mapper.scaleY) * 0.5f)
-        baseStrokePx = rawStroke.coerceIn(dp(2.4f), dp(9.5f))
+        baseStrokePx = rawStroke.coerceIn(dp(1.4f), dp(9.5f))
 
         primaryShaftPath.reset()
         primaryHeadPath.reset()
@@ -425,8 +436,8 @@ class HighlightOverlayView(context: Context) : View(context) {
         hasStep3Geometry = false
         hasBlockedGeometry = false
 
-        val headLen = (baseStrokePx * 2.0f).coerceIn(dp(7.0f), dp(20f))
-        val headHalfW = (baseStrokePx * 1.32f).coerceIn(dp(5.0f), dp(14.5f))
+        val headLen = (baseStrokePx * 2.15f).coerceIn(dp(5.5f), dp(20f))
+        val headHalfW = (baseStrokePx * 1.40f).coerceIn(dp(4.0f), dp(14.5f))
 
         for (id in activePrimaryIds) {
             val visual = board.visuals[id] ?: continue
@@ -677,7 +688,7 @@ class HighlightOverlayView(context: Context) : View(context) {
                 shaftPath = primaryShaftPath,
                 headPath = primaryHeadPath,
                 argb = withAlpha(primaryOpaqueColor, alpha),
-                strokeWidth = (baseStrokePx * 0.98f).coerceAtLeast(dp(2.6f))
+                strokeWidth = (baseStrokePx * 0.94f).coerceAtLeast(dp(1.4f))
             )
         }
 

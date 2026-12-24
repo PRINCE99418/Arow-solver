@@ -59,7 +59,8 @@ data class DetectedBoard(
     val compIdMask: IntArray = IntArray(0),
     val estimatedStrokeWidthPx: Float = 5f,
     val bgColorArgb: Int = 0xFFFFFFFF.toInt(),
-    val occludedByBubbleIds: Set<Int> = emptySet()
+    val occludedByBubbleIds: Set<Int> = emptySet(),
+    val rawObstacleBlockedIds: Set<Int> = emptySet()
 )
 
 sealed class DetectionOutcome {

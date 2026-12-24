@@ -296,4 +296,29 @@ class SafeTapTargetSelectorTest {
         )
         assertTrue("Low-confidence arrow must be excluded from safe wave", wave.isEmpty())
     }
+
+    @Test
+    fun rawObstacleBlockedArrowIsNeverSelected() {
+        val (baseBoard, solution) = buildSyntheticBoard()
+        val blockedBoard = baseBoard.copy(rawObstacleBlockedIds = setOf(1))
+        val selector = SafeTapTargetSelector()
+
+        val single = selector.selectNextSafeTarget(
+            detectedBoard = blockedBoard,
+            solveResult = solution,
+            highlightedPrimaryIds = setOf(1),
+            realScreenW = 1000,
+            realScreenH = 2000
+        )
+        assertNull("Arrow blocked by raw fgMask obstacle must NEVER be auto-tapped", single)
+
+        val wave = selector.selectWaveTargets(
+            detectedBoard = blockedBoard,
+            solveResult = solution,
+            highlightedPrimaryIds = setOf(1),
+            realScreenW = 1000,
+            realScreenH = 2000
+        )
+        assertTrue("Arrow blocked by raw fgMask obstacle must be excluded from safe wave", wave.isEmpty())
+    }
 }
